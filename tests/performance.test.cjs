@@ -158,6 +158,38 @@ test('the former even 2-column toggle carries over on mobile only', () => {
   assert.deepEqual(both(), [0, 0]);
 });
 
+test('resizing with fixed columns stretches mounted cards and remeasures once it settles', async () => {
+  const h = harness(), { view, plugin, window } = h, entries = h.entries(60);
+  Object.assign(window, { innerWidth: 1200, innerHeight: 800 });
+  plugin.settings = { columnsLandscape: 4 };
+  let width = 1000; view._getVirtualContentWidth = () => width;
+  view._renderToken = 1; view._renderVirtual(entries, 1, 0, false); await h.settle();
+  const mounted = [...view._virtual.mounted.values()];
+  let built = 0; const build = view._buildMeasuredCard;
+  view._buildMeasuredCard = function (...args) { built++; return build.apply(this, args); };
+  const item = view._virtual.sections[0].items[1], height = item.height;
+
+  for (width of [990, 950, 900]) view._animateResizeLayout();
+  view._renderVirtualWindow(); await h.settle();
+  assert.equal(built, 0);
+  assert.ok(mounted.every(card => card.isConnected && card.style.width === '219px'));
+  assert.equal(item.height, height);
+  assert.equal(item.x, 227);
+
+  await new Promise(resolve => setTimeout(resolve, 200)); await h.settle();
+  assert.ok(built > 0 && built <= entries.length);
+  assert.ok([...view._virtual.mounted.values()].every(card => card.style.width === '219px'));
+  assert.equal(view._resizeSettleTimer, null);
+
+  width = 850; view._animateResizeLayout();
+  assert.ok(view._resizeSettleTimer);
+  Object.assign(window, { innerWidth: 700 }); plugin.settings.columnsPortrait = 4;
+  width = 600; view._animateResizeLayout();
+  assert.equal(view._resizeSettleTimer, null, 'an orientation change lays out at once');
+  width = 580; view._animateResizeLayout(); view._teardown();
+  assert.equal(view._resizeSettleTimer, null);
+});
+
 test('column input accepts whole numbers from 1 to 20 or empty', () => {
   const { parseColumnCount } = harness().context;
   for (const [text, count] of [['', 0], [' ', 0], ['1', 1], [' 7 ', 7], ['20', 20], ['３', 3]]) assert.equal(parseColumnCount(text), count, text);

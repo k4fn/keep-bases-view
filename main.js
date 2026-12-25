@@ -79,6 +79,7 @@ function escapeWikiLinkPath(path) {
 
 const MAX_COLUMNS = 20;
 const MIN_COLUMN_WIDTH = 80;
+const RESIZE_SETTLE_MS = 150;
 
 // Empty input gives 0 (based on card width); anything but a whole number in range gives null.
 function parseColumnCount(value) {
@@ -232,6 +233,7 @@ class KeepGridView extends obsidian.BasesView {
 	_teardown() {
 		if (this._tornDown) return;
 		this._tornDown = true;
+		this._clearResizeSettle();
 		this._renderToken++;
 		this._layoutEpoch++;
 		this._virtual = null;
@@ -373,11 +375,14 @@ class KeepGridView extends obsidian.BasesView {
 
 	// Fixed column count for the current orientation, or 0 to derive it from the card width.
 	_getFixedColumns() {
+		return this.plugin?.getFixedColumns(this._isLandscape() ? "Landscape" : "Portrait") ?? 0;
+	}
+
+	_isLandscape() {
 		const win = this._scrollEl.ownerDocument.defaultView ?? window;
 		// On mobile, compare widths only: the on-screen keyboard shrinks the window height, and
 		// a narrow split-screen window on a sideways tablet should count as portrait.
-		const landscape = win.innerWidth > (isMobileLayout() ? Math.min(win.screen.width, win.screen.height) : win.innerHeight);
-		return this.plugin?.getFixedColumns(landscape ? "Landscape" : "Portrait") ?? 0;
+		return win.innerWidth > (isMobileLayout() ? Math.min(win.screen.width, win.screen.height) : win.innerHeight);
 	}
 
 	// Fixed columns on mobile use the gap as side padding, so call this before reading the content width.
@@ -483,6 +488,7 @@ class KeepGridView extends obsidian.BasesView {
 
 	_layoutVirtualSections() {
 		if (!this._virtual) return;
+		this._clearResizeSettle();
 		this._layoutPasses++;
 		this._syncMobileEvenPadding();
 		const contentWidth = this._getVirtualContentWidth();
@@ -497,6 +503,7 @@ class KeepGridView extends obsidian.BasesView {
 		this._virtual.width = contentWidth;
 		this._virtual.cardWidth = cardWidth;
 		this._virtual.columnCount = columnCount;
+		this._virtual.landscape = this._isLandscape();
 		this._scrollEl.style.setProperty("--kg-card-width", `${cardWidth}px`);
 
 		const configKey = [cardWidth, this._cardTitlePropertyId, this._imagePropertyId, this._imageFit,
@@ -671,7 +678,8 @@ class KeepGridView extends obsidian.BasesView {
 	}
 
 	async _processMeasureQueue() {
-		if (this._batchRun) return;
+		// Stretched cards have a temporary width; heights are measured once resizing settles.
+		if (this._batchRun || this._resizeSettleTimer) return;
 		this._measurePaused = false;
 		const token = this._renderToken, epoch = this._layoutEpoch, v = this._virtual;
 		const run = {}; this._batchRun = run;
@@ -868,7 +876,42 @@ class KeepGridView extends obsidian.BasesView {
 		});
 	}
 
-	_animateResizeLayout() {
+	// With fixed columns every resize step changes the card width, and so every card height.
+	// Remeasuring at each step is too slow, so only stretch the cards sideways and keep their
+	// heights and columns until resizing settles. Returns false when a full layout is needed.
+	_stretchFixedColumns() {
+		const v = this._virtual;
+		const fixedColumns = this._getFixedColumns();
+		if (fixedColumns <= 0 || !v?.mounted.size || v.landscape !== this._isLandscape()) return false;
+		const contentWidth = this._getVirtualContentWidth();
+		if (contentWidth <= 1) return false;
+		const { columnCount, cardWidth } = this._getColumnLayout(contentWidth, fixedColumns);
+		if (columnCount !== v.columnCount || (cardWidth === v.cardWidth && !this._resizeSettleTimer)) return false;
+
+		this._layoutEpoch++; // Discard a measurement batch started at the previous width.
+		v.width = contentWidth;
+		v.cardWidth = cardWidth;
+		this._scrollEl.style.setProperty("--kg-card-width", `${cardWidth}px`);
+		for (const section of v.sections) {
+			section.gridEl.style.setProperty("--kg-card-width", `${cardWidth}px`);
+			for (const item of section.items) item.x = item.column * (cardWidth + this._masonryGap);
+		}
+		for (const [, cardEl] of v.mounted) this._positionVirtualCard(cardEl, cardEl._kgVirtualItem);
+		this._clearResizeSettle();
+		this._resizeSettleTimer = setTimeout(() => {
+			this._resizeSettleTimer = null;
+			this._animateResizeLayout(true);
+		}, RESIZE_SETTLE_MS);
+		return true;
+	}
+
+	_clearResizeSettle() {
+		clearTimeout(this._resizeSettleTimer);
+		this._resizeSettleTimer = null;
+	}
+
+	_animateResizeLayout(settled = false) {
+		if (!settled && this._stretchFixedColumns()) return;
 		const t0 = performance.now();
 		if (this._virtual) {
 			this._scrollEl.style.setProperty("--kg-card-width", `${this.currentCardWidth}px`);
