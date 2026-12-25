@@ -272,6 +272,22 @@ function applyCardColor(el, color) {
 	el.style.setProperty("--kg-color-dark", color.dark);
 }
 
+const MAX_COLUMNS = 20;
+const MIN_COLUMN_WIDTH = 80;
+const RESIZE_SETTLE_MS = 150;
+
+// Empty input gives 0 (based on card width); anything but a whole number in range gives null.
+function parseColumnCount(value) {
+	const text = value.normalize("NFKC").trim();
+	if (text === "") return 0;
+	const count = /^\d+$/.test(text) ? Number(text) : 0;
+	return count >= 1 && count <= MAX_COLUMNS ? count : null;
+}
+
+function isMobileLayout() {
+	return document.body.classList.contains("is-phone") || document.body.classList.contains("is-mobile");
+}
+
 class KeepGridView extends obsidian.BasesView {
 	constructor(controller, scrollEl, plugin) {
 		super(controller);
@@ -366,8 +382,11 @@ class KeepGridView extends obsidian.BasesView {
 				this._lastLayoutWidth = 0;
 				return;
 			}
-			if (Math.abs(width - this._lastLayoutWidth) < 1) return;
+			// A desktop window can change orientation through its height alone.
+			const fixedColumns = this._getFixedColumns();
+			if (Math.abs(width - this._lastLayoutWidth) < 1 && fixedColumns === this._lastFixedColumns) return;
 			this._lastLayoutWidth = width;
+			this._lastFixedColumns = fixedColumns;
 			this._scheduleResizeAnimation();
 		});
 		this._resizeObserver.observe(this._scrollEl);
@@ -409,6 +428,7 @@ class KeepGridView extends obsidian.BasesView {
 	_teardown() {
 		if (this._tornDown) return;
 		this._tornDown = true;
+		this._clearResizeSettle();
 		this._renderToken++;
 		this._layoutEpoch++;
 		this._virtual = null;
@@ -534,9 +554,10 @@ class KeepGridView extends obsidian.BasesView {
 	}
 
 	get currentCardWidth() {
-		if (this._isMobileEvenColumns()) {
-			const w = this._getMobileEvenCardWidth();
-			if (w > 0) return w;
+		const fixedColumns = this._getFixedColumns();
+		if (fixedColumns > 0) {
+			const contentWidth = this._getVirtualContentWidth();
+			if (contentWidth > 1) return this._getColumnLayout(contentWidth, fixedColumns).cardWidth;
 		}
 		if (document.body.classList.contains("is-phone")) return this._cardWidthMobile;
 		if (document.body.classList.contains("is-tablet")) return this._cardWidthTablet;
@@ -551,18 +572,40 @@ class KeepGridView extends obsidian.BasesView {
 	}
 
 	_isMobileEvenColumns() {
-		if (this.plugin?.settings?.mobileEvenColumns !== true) return false;
-		return document.body.classList.contains("is-phone") || document.body.classList.contains("is-mobile");
+		return isMobileLayout() && this._getFixedColumns() > 0;
 	}
 
-	_getMobileEvenCardWidth() {
-		const contentWidth = this._getVirtualContentWidth();
-		if (contentWidth <= 1) return 0;
+	// Fixed column count for the current orientation, or 0 to derive it from the card width.
+	_getFixedColumns() {
+		return this.plugin?.getFixedColumns(this._isLandscape() ? "Landscape" : "Portrait") ?? 0;
+	}
+
+	_isLandscape() {
+		const win = this._scrollEl.ownerDocument.defaultView ?? window;
+		// On mobile, compare widths only: the on-screen keyboard shrinks the window height, and
+		// a narrow split-screen window on a sideways tablet should count as portrait.
+		return win.innerWidth > (isMobileLayout() ? Math.min(win.screen.width, win.screen.height) : win.innerHeight);
+	}
+
+	// Fixed columns on mobile use the gap as side padding, so call this before reading the content width.
+	_syncMobileEvenPadding() {
+		const mobileEven = this._isMobileEvenColumns();
+		this._scrollEl.classList.toggle("kg-mobile-even", mobileEven);
+		if (mobileEven) {
+			const scrollbarW = this._scrollEl.offsetWidth - this._scrollEl.clientWidth;
+			this._scrollEl.style.setProperty("--kg-scrollbar-width", `${scrollbarW}px`);
+		}
+	}
+
+	_getColumnLayout(contentWidth, fixedColumns = this._getFixedColumns()) {
 		const gap = this._masonryGap;
-		// cardWidth = (contentWidth - gap) / 2
-		// This makes: left padding (container) = gap, gap between cards = gap, right padding (container) = gap
-		// Container padding is set via CSS variable --kg-mobile-even-padding
-		return Math.max(80, Math.floor((contentWidth - gap) / 2));
+		if (fixedColumns > 0) {
+			// Use fewer columns in a narrow pane rather than cards under the minimum width.
+			const columnCount = Math.max(1, Math.min(fixedColumns, Math.floor((contentWidth + gap) / (MIN_COLUMN_WIDTH + gap))));
+			return { columnCount, cardWidth: Math.max(1, Math.floor((contentWidth - gap * (columnCount - 1)) / columnCount)) };
+		}
+		const cardWidth = Math.max(1, Math.min(this.currentCardWidth, contentWidth));
+		return { columnCount: Math.max(1, Math.floor((contentWidth + gap - 1) / (cardWidth + gap))), cardWidth };
 	}
 
 	render() {
@@ -647,31 +690,22 @@ class KeepGridView extends obsidian.BasesView {
 
 	_layoutVirtualSections() {
 		if (!this._virtual) return;
+		this._clearResizeSettle();
 		this._layoutPasses++;
+		this._syncMobileEvenPadding();
 		const contentWidth = this._getVirtualContentWidth();
 		if (contentWidth <= 1) {
 			this._scrollEl.addClass("kg-layout-pending");
 			return;
 		}
 		const gap = this._masonryGap;
-		const mobileEven = this._isMobileEvenColumns();
-		let cardWidth, columnCount;
-		if (mobileEven) {
-			columnCount = 2;
-			cardWidth = Math.max(80, Math.floor((contentWidth - gap) / 2));
-			const scrollbarW = this._scrollEl.offsetWidth - this._scrollEl.clientWidth;
-			this._scrollEl.style.setProperty("--kg-scrollbar-width", `${scrollbarW}px`);
-			this._scrollEl.classList.add("kg-mobile-even");
-		} else {
-			cardWidth = Math.max(1, Math.min(this.currentCardWidth, contentWidth));
-			columnCount = Math.max(1, Math.floor((contentWidth + gap - 1) / (cardWidth + gap)));
-			this._scrollEl.classList.remove("kg-mobile-even");
-		}
+		const { columnCount, cardWidth } = this._getColumnLayout(contentWidth);
 		const shouldHideUntilPositioned = this._virtual.columnCount <= 1 && columnCount > 1;
 		if (shouldHideUntilPositioned) this._scrollEl.addClass("kg-layout-pending");
 		this._virtual.width = contentWidth;
 		this._virtual.cardWidth = cardWidth;
 		this._virtual.columnCount = columnCount;
+		this._virtual.landscape = this._isLandscape();
 		this._scrollEl.style.setProperty("--kg-card-width", `${cardWidth}px`);
 
 		const configKey = [cardWidth, this._cardTitlePropertyId, this._imagePropertyId, this._imageFit,
@@ -734,17 +768,10 @@ class KeepGridView extends obsidian.BasesView {
 
 	_ensureVirtualLayoutFresh() {
 		if (!this._virtual) return;
+		this._syncMobileEvenPadding();
 		const width = this._getVirtualContentWidth();
 		if (width <= 1) return;
-		const gap = this._masonryGap;
-		let cardWidth, columnCount;
-		if (this._isMobileEvenColumns()) {
-			columnCount = 2;
-			cardWidth = Math.max(80, Math.floor((width - gap) / 2));
-		} else {
-			cardWidth = Math.max(1, Math.min(this.currentCardWidth, width));
-			columnCount = Math.max(1, Math.floor((width + gap - 1) / (cardWidth + gap)));
-		}
+		const { columnCount, cardWidth } = this._getColumnLayout(width);
 		const wasSingleColumn = this._virtual.columnCount <= 1 && columnCount > 1;
 		if (wasSingleColumn || Math.abs(width - this._virtual.width) > 1 || Math.abs(cardWidth - this._virtual.cardWidth) > 1) {
 			this._layoutVirtualSections();
@@ -782,7 +809,7 @@ class KeepGridView extends obsidian.BasesView {
 					const item = column[i];
 					if (item.index > section.measuredPrefixEnd) { waiting = true; if (item.y + section.top <= bottom && item.y + section.top + item.height >= top) visibleWaiting = true; continue; }
 					keep.add(item.key);
-					if (!v.mounted.has(item.key)) this._mountVirtualCard(section, item);
+					if (!v.mounted.has(item.key)) this._mountVirtualCard(section, item, top, bottom);
 				}
 			}
 			const first = section.items[section.measuredPrefixEnd + 1];
@@ -820,7 +847,8 @@ class KeepGridView extends obsidian.BasesView {
 		}
 	}
 
-	_mountVirtualCard(section, item) {
+	// Takes the visible range because reading it here would force a reflow for every mounted card.
+	_mountVirtualCard(section, item, top, bottom) {
 		const cardEl = item.preparedEl ?? this._buildMeasuredCard(item);
 		item.preparedEl = null;
 		cardEl.removeClass("kg-virtual-measuring");
@@ -833,7 +861,6 @@ class KeepGridView extends obsidian.BasesView {
 		const origin = item._kgResizeOrigin;
 		delete item._kgResizeOrigin;
 		if (origin && origin.epoch === this._layoutEpoch && this.plugin.settings.enableAnimation !== false) {
-			const top = this._scrollEl.scrollTop, bottom = top + this._scrollEl.clientHeight;
 			const newTop = section.top + item.y;
 			if ((origin.top + origin.height >= top && origin.top <= bottom) || (newTop + item.height >= top && newTop <= bottom)) {
 				const from = `translate3d(${origin.x}px, ${origin.top - section.top}px, 0)`;
@@ -853,7 +880,8 @@ class KeepGridView extends obsidian.BasesView {
 	}
 
 	async _processMeasureQueue() {
-		if (this._batchRun) return;
+		// Stretched cards have a temporary width; heights are measured once resizing settles.
+		if (this._batchRun || this._resizeSettleTimer) return;
 		this._measurePaused = false;
 		const token = this._renderToken, epoch = this._layoutEpoch, v = this._virtual;
 		const run = {}; this._batchRun = run;
@@ -1050,7 +1078,44 @@ class KeepGridView extends obsidian.BasesView {
 		});
 	}
 
-	_animateResizeLayout() {
+	// With fixed columns every resize step changes the card width, and so every card height.
+	// Remeasuring at each step is too slow, so only stretch the cards sideways and keep their
+	// heights and columns until resizing settles. Returns false when a full layout is needed.
+	_stretchFixedColumns() {
+		const v = this._virtual;
+		const fixedColumns = this._getFixedColumns();
+		if (fixedColumns <= 0 || !v?.mounted.size || v.landscape !== this._isLandscape()) return false;
+		const contentWidth = this._getVirtualContentWidth();
+		if (contentWidth <= 1) return false;
+		const { columnCount, cardWidth } = this._getColumnLayout(contentWidth, fixedColumns);
+		if (columnCount !== v.columnCount || (cardWidth === v.cardWidth && !this._resizeSettleTimer)) return false;
+
+		this._layoutEpoch++; // Discard a measurement batch started at the previous width.
+		v.width = contentWidth;
+		v.cardWidth = cardWidth;
+		for (const section of v.sections) for (const item of section.items) item.x = item.column * (cardWidth + this._masonryGap);
+		for (const [, cardEl] of v.mounted) this._positionVirtualCard(cardEl, cardEl._kgVirtualItem);
+		this._clearResizeSettle();
+		this._scheduleResizeSettle();
+		return true;
+	}
+
+	_scheduleResizeSettle() {
+		this._resizeSettleTimer = setTimeout(() => {
+			// The pointer often pauses while dragging a sidebar edge. Wait until it is released.
+			if (this.plugin._pointerDown) { this._scheduleResizeSettle(); return; }
+			this._resizeSettleTimer = null;
+			this._animateResizeLayout(true);
+		}, RESIZE_SETTLE_MS);
+	}
+
+	_clearResizeSettle() {
+		clearTimeout(this._resizeSettleTimer);
+		this._resizeSettleTimer = null;
+	}
+
+	_animateResizeLayout(settled = false) {
+		if (!settled && this._stretchFixedColumns()) return;
 		const t0 = performance.now();
 		if (this._virtual) {
 			this._scrollEl.style.setProperty("--kg-card-width", `${this.currentCardWidth}px`);
@@ -1949,15 +2014,8 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 
-		new obsidian.Setting(containerEl)
-			.setName("Mobile: even 2-column layout")
-			.setDesc("On mobile, always show 2 columns with equal left, gap, and right spacing. Overrides the mobile card width setting.")
-			.addToggle(toggle => toggle
-				.setValue(this.plugin.settings.mobileEvenColumns === true)
-				.onChange(async value => {
-					this.plugin.settings.mobileEvenColumns = value;
-					await this.plugin.saveSettings();
-				}));
+		this._addColumnsSetting("Portrait");
+		this._addColumnsSetting("Landscape");
 
 		new obsidian.Setting(containerEl)
 			.setName("Enable performance logging")
@@ -2051,6 +2109,29 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 					await save();
 				}));
 	}
+
+	_addColumnsSetting(orientation) {
+		new obsidian.Setting(this.containerEl)
+			.setName(`Columns in ${orientation.toLowerCase()}`)
+			.setDesc(`1–${MAX_COLUMNS}. Leave empty to use card width.`)
+			.addText(text => {
+				const key = `columns${orientation}`;
+				const shown = () => String(this.plugin.getFixedColumns(orientation) || "");
+				text.setPlaceholder("Based on card width").setValue(shown());
+				text.inputEl.inputMode = "numeric";
+				// Typing 25 passes through a valid 2, so invalid input goes back to the value before editing.
+				let before = this.plugin.settings[key];
+				text.inputEl.addEventListener("focus", () => { before = this.plugin.settings[key]; });
+				text.inputEl.addEventListener("blur", () => { text.setValue(shown()); });
+				text.onChange(async value => {
+					const count = parseColumnCount(value) ?? before;
+					if (count === this.plugin.settings[key]) return;
+					this.plugin.settings[key] = count;
+					await this.plugin.saveSettings();
+					for (const view of this.plugin._views) view._scheduleResizeAnimation();
+				});
+			});
+	}
 }
 
 class BaseFileSuggester extends obsidian.FuzzySuggestModal {
@@ -2096,6 +2177,11 @@ class KeepBasesViewPlugin extends obsidian.Plugin {
 			}));
 		});
 		this.addSettingTab(new KeepBasesViewSettingTab(this.app, this));
+		this._pointerDown = false;
+		const trackPointer = event => { this._pointerDown = event.buttons !== 0; };
+		for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+			this.registerDomEvent(document, type, trackPointer, { capture: true, passive: true });
+		}
 
 		this.registerHoverLinkSource(HOVER_SOURCE, {
 			display: "Keep Bases View",
@@ -2202,6 +2288,12 @@ class KeepBasesViewPlugin extends obsidian.Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+	}
+
+	// Column count for "Portrait" or "Landscape"; 0 means based on card width.
+	getFixedColumns(orientation) {
+		// Until a value is chosen, honor the mobile-only "even 2-column layout" toggle these settings replaced.
+		return this.settings[`columns${orientation}`] ?? (this.settings.mobileEvenColumns === true && isMobileLayout() ? 2 : 0);
 	}
 }
 
