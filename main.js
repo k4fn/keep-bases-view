@@ -1750,8 +1750,8 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 
-		this._addColumnsSetting("Portrait", "Used when the screen or desktop window is taller than wide.");
-		this._addColumnsSetting("Landscape", "Used when the screen or desktop window is wider than tall.");
+		this._addColumnsSetting("Portrait");
+		this._addColumnsSetting("Landscape");
 
 		new obsidian.Setting(containerEl)
 			.setName("Enable performance logging")
@@ -1764,10 +1764,10 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 				}));
 	}
 
-	_addColumnsSetting(orientation, usage) {
+	_addColumnsSetting(orientation) {
 		new obsidian.Setting(this.containerEl)
 			.setName(`Columns in ${orientation.toLowerCase()}`)
-			.setDesc(`${usage} Enter 1 to ${MAX_COLUMNS}, or leave empty to use the card width from the view options. A number applies to all devices; narrow screens may show fewer columns.`)
+			.setDesc(`1–${MAX_COLUMNS}. Leave empty to use card width.`)
 			.addText(text => {
 				const key = `columns${orientation}`;
 				const shown = () => String(this.plugin.getFixedColumns(orientation) || "");
