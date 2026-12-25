@@ -2232,25 +2232,19 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 		const added = { label: "", light: "#ffffff", dark: "#333333" };
 		const addSetting = new obsidian.Setting(sectionEl)
 			.setName("Add color")
-			.setDesc("The name is saved in the note's keep_color property.")
+			.setDesc("Leave the name empty for \"Color 1\", \"Color 2\" and so on. It is saved in the note's keep_color property.")
 			.setClass("kg-add-color")
 			.addText(text => text
-				.setPlaceholder("Name")
+				.setPlaceholder("Name (optional)")
 				.onChange(value => { added.label = value.trim(); }));
 		addPickers(addSetting, added)
 			.addButton(button => button
 				.setButtonText("Add")
 				.onClick(async () => {
-					const id = cardColorId(added.label);
-					if (!id) {
-						new obsidian.Notice("Enter a name for the color.");
-						return;
-					}
-					if (id === "default" || colors.some(color => color.id === id)) {
+					if (!this.plugin.addCustomColor(added)) {
 						new obsidian.Notice(`There is already a color named "${added.label}".`);
 						return;
 					}
-					colors.push({ id, ...added });
 					redraw();
 					await save();
 				}));
@@ -2386,6 +2380,25 @@ class KeepBasesViewPlugin extends obsidian.Plugin {
 		const id = String(value);
 		return [this.getCardPalette(), DEFAULT_CARD_COLORS, this.settings.customCardColors ?? [], KEEP_CARD_COLORS]
 			.flat().find(color => color.id === id);
+	}
+
+	// Adds a color to the custom palette; false if its name is taken. Without a
+	// name it becomes "Color 1", "Color 2" and so on. The highest number so far is
+	// remembered, so a new color never shows up on cards of a removed one.
+	addCustomColor({ label, light, dark }) {
+		const { settings } = this;
+		const colors = settings.customCardColors;
+		const isTaken = id => id === "default" || colors.some(color => color.id === id);
+		if (!label) {
+			let number = settings.lastColorNumber ?? 0;
+			do label = `Color ${++number}`; while (isTaken(cardColorId(label)));
+		}
+		const id = cardColorId(label);
+		if (isTaken(id)) return false;
+		colors.push({ id, label, light, dark });
+		const number = /^color-(\d{1,6})$/.exec(id)?.[1];
+		if (number) settings.lastColorNumber = Math.max(settings.lastColorNumber ?? 0, Number(number));
+		return true;
 	}
 
 	_probeImageDimensions(spec) {

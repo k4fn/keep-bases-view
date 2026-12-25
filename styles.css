@@ -1087,8 +1087,19 @@ body.is-mobile .kg-container {
 	box-shadow: 0 0 0 1px var(--text-error);
 }
 
+/* The controls go below the description; next to it they leave it no room. */
+.setting-item.kg-add-color {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 12px;
+}
+
+.kg-add-color .setting-item-info {
+	margin-inline-end: 0;
+}
+
 .kg-add-color input[type="text"] {
-	min-width: 100px;
+	flex: 1;
 }
 
 /* On phones the name field gets a line of its own. */

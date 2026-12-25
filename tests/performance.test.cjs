@@ -248,6 +248,27 @@ test('color codes are validated and survive the picker', () => {
   assert.equal(hsvToHex({ h: 360, s: 1, v: 1 }), '#ff0000');
 });
 
+test('unnamed custom colors get a number that is never reused', () => {
+  const h = harness(), { plugin } = h;
+  plugin.settings = { customCardColors: [] };
+  const add = label => plugin.addCustomColor({ label, light: '#ffffff', dark: '#333333' });
+  const ids = () => plugin.settings.customCardColors.map(color => color.id).join();
+  assert.equal(add(''), true); assert.equal(add(''), true);
+  assert.equal(ids(), 'color-1,color-2');
+  assert.equal(plugin.settings.customCardColors[1].label, 'Color 2');
+  plugin.settings.customCardColors.pop(); add('');
+  assert.equal(ids(), 'color-1,color-3');
+  // A number typed as a name counts too, also after it was removed.
+  assert.equal(add('color 3'), false); assert.equal(add('Default'), false);
+  add('Color 7'); plugin.settings.customCardColors.pop(); add('');
+  assert.equal(ids(), 'color-1,color-3,color-8');
+  add('My lime');
+  assert.equal(plugin.settings.lastColorNumber, 8);
+  // Existing numbers are skipped when none is remembered yet.
+  delete plugin.settings.lastColorNumber; add('');
+  assert.equal(ids(), 'color-1,color-3,color-8,my-lime,color-2');
+});
+
 test('warm restoration needs no file reads or measurement', async () => {
   const h = harness(), entries = h.entries(200);
   h.view._renderToken = 1; h.view._renderVirtual(entries, 1, 1800, true); await h.settle();
