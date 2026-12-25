@@ -152,6 +152,91 @@ test('card colors come from the active palette, then from the other palettes', (
   assert.equal(bg('coral'), '#faafa8');
 });
 
+test('column counts follow the orientation on every device', () => {
+  const h = harness(), { view, plugin, window } = h, { classList } = window.document.body;
+  Object.defineProperty(window, 'screen', { value: { width: 400, height: 800 } });
+  const at = (width, height) => {
+    window.innerWidth = width; window.innerHeight = height;
+    return view._getFixedColumns();
+  };
+  plugin.settings = { columnsPortrait: 1, columnsLandscape: 4 };
+  assert.equal(at(390, 350), 4, 'desktop uses the window shape');
+  assert.equal(at(1000, 1200), 1);
+  assert.equal(view._isMobileEvenColumns(), false);
+  classList.add('is-mobile', 'is-phone');
+  assert.equal(at(400, 800), 1);
+  assert.equal(at(400, 350), 1, 'the keyboard does not switch to landscape');
+  assert.equal(at(800, 400), 4);
+  assert.equal(at(390, 350), 1, 'half of a split screen counts as portrait');
+  classList.replace('is-phone', 'is-tablet');
+  assert.equal(at(800, 400), 4);
+});
+
+test('the former even 2-column toggle carries over on mobile only', () => {
+  const { plugin, window } = harness();
+  const both = () => [plugin.getFixedColumns('Portrait'), plugin.getFixedColumns('Landscape')];
+  plugin.settings = { mobileEvenColumns: true };
+  assert.deepEqual(both(), [0, 0], 'desktop keeps the card width');
+  window.document.body.classList.add('is-mobile');
+  assert.deepEqual(both(), [2, 2]);
+  plugin.settings.columnsPortrait = 0;
+  assert.deepEqual(both(), [0, 2], 'a new choice wins');
+  plugin.settings = { mobileEvenColumns: false };
+  assert.deepEqual(both(), [0, 0]);
+});
+
+test('resizing with fixed columns stretches mounted cards and remeasures once it settles', async () => {
+  const h = harness(), { view, plugin, window } = h, entries = h.entries(60);
+  Object.assign(window, { innerWidth: 1200, innerHeight: 800 });
+  plugin.settings = { columnsLandscape: 4 };
+  let width = 1000; view._getVirtualContentWidth = () => width;
+  view._renderToken = 1; view._renderVirtual(entries, 1, 0, false); await h.settle();
+  const mounted = [...view._virtual.mounted.values()];
+  let built = 0; const build = view._buildMeasuredCard;
+  view._buildMeasuredCard = function (...args) { built++; return build.apply(this, args); };
+  const item = view._virtual.sections[0].items[1], height = item.height;
+
+  for (width of [990, 950, 900]) view._animateResizeLayout();
+  view._renderVirtualWindow(); await h.settle();
+  assert.equal(built, 0);
+  assert.ok(mounted.every(card => card.isConnected && card.style.width === '219px'));
+  assert.equal(item.height, height);
+  assert.equal(item.x, 227);
+
+  plugin._pointerDown = true;
+  await new Promise(resolve => setTimeout(resolve, 200)); await h.settle();
+  assert.equal(built, 0, 'a pause while dragging does not remeasure');
+  plugin._pointerDown = false;
+  await new Promise(resolve => setTimeout(resolve, 200)); await h.settle();
+  assert.ok(built > 0 && built <= entries.length);
+  assert.ok([...view._virtual.mounted.values()].every(card => card.style.width === '219px'));
+  assert.equal(view._resizeSettleTimer, null);
+
+  width = 850; view._animateResizeLayout();
+  assert.ok(view._resizeSettleTimer);
+  Object.assign(window, { innerWidth: 700 }); plugin.settings.columnsPortrait = 4;
+  width = 600; view._animateResizeLayout();
+  assert.equal(view._resizeSettleTimer, null, 'an orientation change lays out at once');
+  width = 580; view._animateResizeLayout(); view._teardown();
+  assert.equal(view._resizeSettleTimer, null);
+});
+
+test('column input accepts whole numbers from 1 to 20 or empty', () => {
+  const { parseColumnCount } = harness().context;
+  for (const [text, count] of [['', 0], [' ', 0], ['1', 1], [' 7 ', 7], ['20', 20], ['３', 3]]) assert.equal(parseColumnCount(text), count, text);
+  for (const text of ['0', '21', '2.5', '-1', '1e1', 'abc']) assert.equal(parseColumnCount(text), null, text);
+});
+
+test('fixed columns fill the width and drop columns in a narrow pane', () => {
+  const { view } = harness();
+  const layout = (width, columns) => ({ ...view._getColumnLayout(width, columns) });
+  assert.deepEqual(layout(384, 1), { columnCount: 1, cardWidth: 384 });
+  assert.deepEqual(layout(384, 2), { columnCount: 2, cardWidth: 188 });
+  assert.deepEqual(layout(784, 4), { columnCount: 4, cardWidth: 190 });
+  assert.deepEqual(layout(300, 5), { columnCount: 3, cardWidth: 94 });
+  assert.deepEqual(layout(384, 20), { columnCount: 4, cardWidth: 90 });
+});
+
 test('warm restoration needs no file reads or measurement', async () => {
   const h = harness(), entries = h.entries(200);
   h.view._renderToken = 1; h.view._renderVirtual(entries, 1, 1800, true); await h.settle();
@@ -292,7 +377,7 @@ test('all image vault events and CSS changes invalidate open views', async () =>
   app.workspace.on = (event, handler) => { handlers.set(event, handler); };
   app.workspace.onLayoutReady = fn => fn();
   app.vault.on = (event, handler) => { handlers.set(event, handler); };
-  Object.assign(h.plugin, { app, loadSettings: async () => {}, registerEvent() {}, addSettingTab() {},
+  Object.assign(h.plugin, { app, loadSettings: async () => {}, registerEvent() {}, registerDomEvent() {}, addSettingTab() {},
     registerHoverLinkSource() {}, registerBasesView() {}, addCommand() {} });
   await h.plugin.onload();
   let refreshed = 0;
