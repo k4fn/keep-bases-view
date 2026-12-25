@@ -54,7 +54,7 @@ Open **Settings > Community Plugins > Keep Bases View**:
 - **Card colors** - Palette offered by **Change color**. Cards keep a color from another palette when you switch.
   - **Default** - The original colors, blended with your theme.
   - **Google Keep** - Google Keep's colors, for light and dark mode.
-  - **Custom** - Your own list, starting from the Google Keep colors. Add or remove colors, and set each one's light and dark mode color.
+  - **Custom** - Your own list, starting from the Google Keep colors. Add or remove colors, and set each one's light and dark mode color by tapping a color square or typing a color code (`#RRGGBB`).
 - **Columns in portrait / landscape** - Number of equal-width columns when the screen, or the window on desktop, is taller than wide or wider than tall. Enter a whole number from 1 to 20, which applies to all devices. Leave empty (default) to fit as many columns as the card width in the view options allows. Fewer columns are shown when cards would be narrower than 80px.
 
 ## Card Actions
