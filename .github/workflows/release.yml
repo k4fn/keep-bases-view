@@ -9,6 +9,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -26,6 +28,15 @@ jobs:
           VERSION=$(jq -r '.version' manifest.json)
           echo "VERSION=$VERSION" >> $GITHUB_ENV
           echo "Detected version: $VERSION"
+
+      # 配布ファイルに証明書を付ける。失敗しても再実行できるよう、タグの作成より前に行う
+      - name: Attest release assets
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
 
       # 同一バージョンのタグが存在しない場合のみタグを作成してプッシュ
       - name: Create and push git tag
