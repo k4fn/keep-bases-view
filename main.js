@@ -13,6 +13,8 @@ const MEASURE_BATCH = 40;
 const BACKGROUND_MEASURE_BATCH = 10;
 // How many cards below the window are measured while the view is idle.
 const IDLE_MEASURE_AHEAD = 300;
+// How long the current cards stay up while changed cards are measured.
+const UPDATE_WAIT_MS = 300;
 
 function lruSet(cache, key, value, limit) {
 	cache.delete(key); cache.set(key, value);
@@ -466,6 +468,8 @@ class KeepGridView extends obsidian.BasesView {
 	_teardown() {
 		if (this._tornDown) return;
 		this._tornDown = true;
+		this._pendingUpdate = null;
+		for (const card of this._virtual?.mounted.values() ?? []) this._releaseCard(card);
 		this._clearResizeSettle();
 		this._renderToken++;
 		this._layoutEpoch++;
@@ -650,9 +654,16 @@ class KeepGridView extends obsidian.BasesView {
 		this.loadConfig();
 		const entries = this.data?.data ?? [];
 
-		const signature = this._getRenderSignature(entries);
-		if (this._renderSignature === signature && !this._virtual?.sections.some(section => section.items.some(item =>
-			item.readFailed || (item.expiresAt && item.expiresAt <= Date.now()) || !this._isImageLocksValid(item.imageLocks, item.entry.file.path)))) return;
+		for (const entry of entries) entry._cachedSignature = this._entrySignature(entry);
+		const configSignature = this._getConfigSignature();
+		const signature = this._getRenderSignature(entries, configSignature);
+		if (this._pendingUpdate?.signature === signature && this._canUpdateEntries(configSignature)) return;
+		this._pendingUpdate = null;
+		if (this._renderSignature === signature && !this._virtual?.sections.some(section => section.items.some(item => this._isItemStale(item)))) return;
+		if (entries.length > 0 && this._canUpdateEntries(configSignature) && this.plugin._scrollPositions.get(this._getScrollKey(entries))?.persist !== true) {
+			this._updateEntries(entries, signature).catch(err => console.error("[KeepBasesView] render error:", err));
+			return;
+		}
 
 		const token = ++this._renderToken;
 		this._layoutEpoch++;
@@ -665,8 +676,10 @@ class KeepGridView extends obsidian.BasesView {
 		const shouldRestoreSavedScroll = savedScrollTop != null && savedScrollTop > 0;
 		const previousScrollTop = savedScrollTop ?? this._scrollEl.scrollTop;
 		this._renderSignature = signature;
+		this._configSignature = configSignature;
 
 		this._scrollEl.classList.toggle("kg-restoring-scroll", shouldRestoreSavedScroll);
+		for (const card of this._virtual?.mounted.values() ?? []) this._releaseCard(card);
 		this._contentEl.empty();
 		this._scrollEl.addClass("kg-no-animations");
 		requestAnimationFrame(() => requestAnimationFrame(() => this._scrollEl.removeClass("kg-no-animations")));
@@ -678,6 +691,7 @@ class KeepGridView extends obsidian.BasesView {
 		this._scrollEl.style.setProperty("--kg-base-preview-height", `${this._basePreviewHeight}px`);
 
 		if (entries.length === 0) {
+			this._virtual = null;
 			this._scrollEl.removeClass("kg-restoring-scroll");
 			this._contentEl.createDiv({ cls: "kg-empty", text: "No notes found." });
 			return;
@@ -686,15 +700,111 @@ class KeepGridView extends obsidian.BasesView {
 		this._renderVirtual(entries, token, previousScrollTop, shouldRestoreSavedScroll);
 	}
 
-	_renderVirtual(entries, token, targetScrollTop, restoring) {
-		this._renderStartedAt = performance.now();
-		this._frameStats = null;
-		this._layoutPasses = 0;
+	_isItemStale(item) {
+		return item.readFailed || (item.expiresAt && item.expiresAt <= Date.now()) || !this._isImageLocksValid(item.imageLocks, item.entry.file.path);
+	}
+
+	// True when only the entries can differ from what is on screen.
+	_canUpdateEntries(configSignature) {
+		const v = this._virtual;
+		return Boolean(v) && this._renderSignature !== null && this._configSignature === configSignature
+			&& v.width > 1 && !v.restoring && this._getVirtualContentWidth() > 1;
+	}
+
+	_getSections(entries) {
 		const { pinned, normal } = this._splitEntries(entries);
 		const sections = [];
 		if (pinned.length > 0) sections.push({ label: "Pinned", entries: pinned });
 		if (normal.length > 0) sections.push({ label: pinned.length > 0 ? "Others" : null, entries: normal });
+		return sections;
+	}
 
+	_createItem(sectionId, entry, index) {
+		return {
+			entry, fm: entry._cachedFm, cache: entry._cachedCache, index,
+			key: `${sectionId}:${entry.file.path}`, entrySignature: entry._cachedSignature ?? this._entrySignature(entry),
+			estimatedHeight: this._estimateCardHeight(entry, entry._cachedFm, entry._cachedCache), measured: false,
+		};
+	}
+
+	// Applies changed, added, removed or reordered entries and keeps the cards
+	// that did not change. Changed cards are measured first, so that nothing on
+	// screen has to disappear while its replacement is measured.
+	async _updateEntries(entries, signature) {
+		const v = this._virtual, update = { signature };
+		this._pendingUpdate = update;
+		const sections = this._getSections(entries);
+		const oldItems = new Map();
+		for (const section of v.sections) for (const item of section.items) oldItems.set(item.key, item);
+		const isKept = (sectionId, entry) => {
+			const old = oldItems.get(`${sectionId}:${entry.file.path}`);
+			return old && old.entrySignature === entry._cachedSignature && !this._isItemStale(old) ? old : null;
+		};
+
+		const changed = [];
+		for (let id = 0; id < sections.length; id++) {
+			const old = v.sections[id], measured = (old?.measuredPrefixEnd ?? -1) + 1;
+			// A card added to the end of a finished section counts too: the cards of
+			// the next section wait for it.
+			const end = measured === old?.items.length ? Infinity : measured;
+			for (let index = 0; index < Math.min(end, sections[id].entries.length); index++) {
+				const entry = sections[id].entries[index];
+				if (isKept(id, entry)) continue;
+				const item = this._createItem(id, entry, index);
+				if (!this._getLayoutCache(item)) changed.push(item);
+			}
+		}
+		if (changed.length > 0 && changed.length <= MEASURE_BATCH && !this._resizeSettleTimer) {
+			const epoch = this._layoutEpoch;
+			const valid = () => this._pendingUpdate === update && this._virtual === v && this._layoutEpoch === epoch;
+			// The measured heights reach the new items through the layout cache.
+			const measured = this._measureItems(changed, valid).then(
+				cards => { for (const card of cards ?? []) card.remove(); },
+				err => console.error("[KeepBasesView] measure error:", err));
+			await Promise.race([measured, new Promise(resolve => setTimeout(resolve, UPDATE_WAIT_MS))]);
+			// A newer update, a full render or closing the view replaces this one.
+			if (this._pendingUpdate !== update) return;
+			if (this._virtual !== v || !this._canUpdateEntries(this._configSignature)) {
+				this._pendingUpdate = null;
+				this._debouncedRender();
+				return;
+			}
+		}
+		this._pendingUpdate = null;
+		this._renderSignature = signature;
+		this._scrollRestoreKey = this._getScrollKey(entries);
+		v.token = ++this._renderToken;
+		this._layoutEpoch++;
+		const scrollTop = this._scrollEl.scrollTop;
+
+		const labels = list => list.map(section => section.label).join();
+		if (labels(v.sections) !== labels(sections)) {
+			for (const card of [...v.mounted.values()]) this._unmountVirtualCard(card);
+			this._contentEl.empty();
+			this._createSections(sections);
+			oldItems.clear();
+		}
+		const kept = new Set();
+		for (const section of v.sections) {
+			section.entries = sections[section.id].entries;
+			section.items = section.entries.map((entry, index) => {
+				const old = isKept(section.id, entry);
+				if (!old) return this._createItem(section.id, entry, index);
+				kept.add(old);
+				if (old.mountedEl) old.mountedEl._keepEntry = entry;
+				return Object.assign(old, { entry, fm: entry._cachedFm, cache: entry._cachedCache, index });
+			});
+		}
+		for (const card of [...v.mounted.values()]) if (!kept.has(card._kgVirtualItem)) this._unmountVirtualCard(card);
+		this._layoutVirtualSections();
+		this._scrollEl.scrollTop = scrollTop;
+		this._renderVirtualWindow();
+	}
+
+	_renderVirtual(entries, token, targetScrollTop, restoring) {
+		this._renderStartedAt = performance.now();
+		this._frameStats = null;
+		this._layoutPasses = 0;
 		this._virtual = {
 			token,
 			sections: [],
@@ -703,13 +813,25 @@ class KeepGridView extends obsidian.BasesView {
 			cardWidth: this.currentCardWidth,
 			columnCount: 1,
 		};
+		this._createSections(this._getSections(entries));
 
+		this._virtual.targetScrollTop = targetScrollTop || 0;
+		this._virtual.restoring = restoring;
+		this._layoutVirtualSections();
+		this._scrollEl.scrollTop = Math.min(targetScrollTop || 0, Math.max(0, this._scrollEl.scrollHeight - this._scrollEl.clientHeight));
+		this._renderVirtualWindow();
+		if (this._virtual.width <= 1) this._scheduleVirtualRelayoutChecks();
+	}
+
+	_createSections(sections) {
+		this._virtual.sections = [];
 		for (let sectionIndex = 0; sectionIndex < sections.length; sectionIndex++) {
 			const sectionEl = this._contentEl.createDiv({ cls: "kg-section kg-virtual-section" });
 			if (sections[sectionIndex].label) sectionEl.createDiv({ cls: "kg-section-label", text: sections[sectionIndex].label });
 			const gridEl = sectionEl.createDiv({ cls: "kg-virtual-grid" });
 			this._virtual.sections.push({
 				id: sectionIndex,
+				label: sections[sectionIndex].label,
 				entries: sections[sectionIndex].entries,
 				sectionEl,
 				gridEl,
@@ -718,13 +840,6 @@ class KeepGridView extends obsidian.BasesView {
 				height: 0,
 			});
 		}
-
-		this._virtual.targetScrollTop = targetScrollTop || 0;
-		this._virtual.restoring = restoring;
-		this._layoutVirtualSections();
-		this._scrollEl.scrollTop = Math.min(targetScrollTop || 0, Math.max(0, this._scrollEl.scrollHeight - this._scrollEl.clientHeight));
-		this._renderVirtualWindow();
-		if (this._virtual.width <= 1) this._scheduleVirtualRelayoutChecks();
 	}
 
 	_layoutVirtualSections() {
@@ -755,11 +870,7 @@ class KeepGridView extends obsidian.BasesView {
 		const changed = this._layoutConfigKey !== configKey;
 		if (changed) { this._layoutConfigKey = configKey; this._layoutEpoch++; }
 		for (const section of this._virtual.sections) {
-			if (!section.items.length) section.items = section.entries.map((entry, index) => ({
-				entry, fm: entry._cachedFm, cache: entry._cachedCache, index,
-				key: `${section.id}:${entry.file.path}`, entrySignature: this._entrySignature(entry),
-				estimatedHeight: this._estimateCardHeight(entry, entry._cachedFm, entry._cachedCache), measured: false,
-			}));
+			if (!section.items.length) section.items = section.entries.map((entry, index) => this._createItem(section.id, entry, index));
 			const columns = Array(columnCount).fill(0);
 			section.columns = Array.from({ length: columnCount }, () => []);
 			section.measuredPrefixEnd = -1;
@@ -926,9 +1037,18 @@ class KeepGridView extends obsidian.BasesView {
 	_unmountVirtualCard(cardEl) {
 		const item = cardEl._kgVirtualItem, slotEl = cardEl.parentElement;
 		cardEl.remove();
+		this._releaseCard(cardEl);
 		if (slotEl?._kgSection) slotEl._kgSection.freeSlots.push(slotEl);
 		item.mountedEl = null;
 		this._virtual.mounted.delete(item.key);
+	}
+
+	// Stops the embedded .base view of a card that is taken off the page. It
+	// would otherwise keep updating in the background until the view closes.
+	_releaseCard(cardEl) {
+		if (!cardEl._kgComponent) return;
+		this.removeChild(cardEl._kgComponent);
+		cardEl._kgComponent = null;
 	}
 
 	// Measures cards further down while nothing else is going on, so that they
@@ -962,29 +1082,51 @@ class KeepGridView extends obsidian.BasesView {
 		const token = this._renderToken, epoch = this._layoutEpoch, v = this._virtual;
 		const run = {}; this._batchRun = run;
 		const valid = () => token === this._renderToken && epoch === this._layoutEpoch && v === this._virtual;
-		const cards = [];
+		let cards = null;
 		const started = performance.now();
 		try {
 			const section = v.sections.find(section => section.measuredPrefixEnd + 1 < section.items.length);
 			if (!section) return;
 			const items = section.items.slice(section.measuredPrefixEnd + 1, section.measuredPrefixEnd + 1 + batchSize);
-			const results = await Promise.all(items.map(async item => {
-				try {
-					const source = /^(md|txt)$/.test(item.entry.file.extension) ? await this._getPreviewSource(item.entry.file, 25, 1000) : { markdown: null };
-					if (!valid()) return { item, source, imageLocks: [] };
-					const parsedBlocks = this._parsePreviewBlocks(source.markdown ?? "", item.entry);
-					const images = this._previewImages ? parsedBlocks.filter(block => block.type === "image").map(block => block.value) : [];
-					// Do not download images from the web for cards the user may never reach.
-					if (idle && images.some(image => /^https?:/i.test(image.src ?? "") && !this.plugin._imageDimensionCache.has(image.imageCacheKey))) {
-						v.idleBlocked = true;
-						return { item, source, imageLocks: [] };
-					}
-					const locks = await Promise.all(images.map(async image => ({ ...image, ...await this._probeImageDimensions(image) })));
-					return { item, source, parsedBlocks, imageLocks: locks };
-				} catch (_) { return { item, source: { markdown: null }, imageLocks: [], readFailed: true }; }
-			}));
-			if (!valid() || (idle && v.idleBlocked)) return;
-			v.idleBlocked = false;
+			cards = await this._measureItems(items, valid, idle);
+			if (!cards) return;
+			items.forEach((item, i) => { item.preparedEl = cards[i]; });
+			v.preparedItems = items;
+			this._layoutVirtualSections();
+			this._renderVirtualWindow();
+			this._perfLog("measureBatch", { elapsed: performance.now() - started, count: items.length, layoutPasses: this._layoutPasses });
+		} finally {
+			for (const card of cards ?? []) if (card.parentElement === this._measureEl) card.remove();
+			if (this._batchRun === run) this._batchRun = null;
+			if (this._virtual && this._renderToken === this._virtual.token && !this._measurePaused) requestAnimationFrame(() => this._renderVirtualWindow());
+		}
+	}
+
+	// Renders the cards offscreen and stores their heights in the items and the
+	// layout cache. Returns the cards, still in the measuring box, or null when
+	// they could not be measured.
+	async _measureItems(items, valid, idle = false) {
+		const v = this._virtual, epoch = this._layoutEpoch;
+		const results = await Promise.all(items.map(async item => {
+			try {
+				const source = /^(md|txt)$/.test(item.entry.file.extension) ? await this._getPreviewSource(item.entry.file, 25, 1000) : { markdown: null };
+				if (!valid()) return { item, source, imageLocks: [] };
+				const parsedBlocks = this._parsePreviewBlocks(source.markdown ?? "", item.entry);
+				const images = this._previewImages ? parsedBlocks.filter(block => block.type === "image").map(block => block.value) : [];
+				// Do not download images from the web for cards the user may never reach.
+				if (idle && images.some(image => /^https?:/i.test(image.src ?? "") && !this.plugin._imageDimensionCache.has(image.imageCacheKey))) {
+					v.idleBlocked = true;
+					return { item, source, imageLocks: [] };
+				}
+				const locks = await Promise.all(images.map(async image => ({ ...image, ...await this._probeImageDimensions(image) })));
+				return { item, source, parsedBlocks, imageLocks: locks };
+			} catch (_) { return { item, source: { markdown: null }, imageLocks: [], readFailed: true }; }
+		}));
+		if (!valid() || (idle && v.idleBlocked)) return null;
+		v.idleBlocked = false;
+		const cards = [];
+		let done = false;
+		try {
 			this._measureEl.style.width = `${v.cardWidth}px`;
 			const fragment = document.createDocumentFragment();
 			for (const result of results) {
@@ -1005,8 +1147,8 @@ class KeepGridView extends obsidian.BasesView {
 				clipped: card._keepBodyEl?.scrollHeight > card._keepBodyEl?.clientHeight + 1 || card._keepBodyEl?.dataset.keepTruncated === "true",
 				wrapHeights: [...card.querySelectorAll(".kg-lite-image-wrap")].map(wrap => wrap.getBoundingClientRect().height),
 			}));
-			if (!valid()) return;
-			if (readings.some(reading => reading.height === 0)) { this._measurePaused = true; return; }
+			if (!valid()) return null;
+			if (readings.some(reading => reading.height === 0)) { this._measurePaused = true; return null; }
 			for (let i = 0; i < results.length; i++) {
 				const { item, ...result } = results[i];
 				Object.assign(item, result, { height: Math.max(1, readings[i].height), clipped: readings[i].clipped, measured: true, measuredEpoch: epoch });
@@ -1017,16 +1159,11 @@ class KeepGridView extends obsidian.BasesView {
 				if (!item.readFailed) lruSet(this.plugin._cardLayoutCache, this._layoutCacheKey(item), {
 					height: item.height, measured: true, clipped: item.clipped, parsedBlocks: item.parsedBlocks, source: item.source, imageLocks: item.imageLocks, expiresAt: item.expiresAt,
 				}, 10000);
-				item.preparedEl = cards[i];
 			}
-			v.preparedItems = items;
-			this._layoutVirtualSections();
-			this._renderVirtualWindow();
-			this._perfLog("measureBatch", { elapsed: performance.now() - started, count: results.length, layoutPasses: this._layoutPasses });
+			done = true;
+			return cards;
 		} finally {
-			for (const card of cards) if (card.parentElement === this._measureEl) card.remove();
-			if (this._batchRun === run) this._batchRun = null;
-			if (this._virtual && this._renderToken === this._virtual.token && !this._measurePaused) requestAnimationFrame(() => this._renderVirtualWindow());
+			if (!done) for (const card of cards) card.remove();
 		}
 	}
 
@@ -1270,7 +1407,7 @@ class KeepGridView extends obsidian.BasesView {
 		}
 	}
 
-	_getRenderSignature(entries) {
+	_getConfigSignature() {
 		const config = [
 			this._imagePropertyId,
 			this._cardTitlePropertyId,
@@ -1288,9 +1425,11 @@ class KeepGridView extends obsidian.BasesView {
 		];
 
 		config.push(this.plugin._cssGeneration, this._checklistMode());
-		const entrySig = entries.map(entry => this._entrySignature(entry));
+		return JSON.stringify(config);
+	}
 
-		return JSON.stringify({ config, entries: entrySig });
+	_getRenderSignature(entries, configSignature = this._getConfigSignature()) {
+		return [configSignature, ...entries.map(entry => entry._cachedSignature ?? this._entrySignature(entry))].join("\u001e");
 	}
 
 	_getScrollKey(entries) {
@@ -1566,10 +1705,12 @@ class KeepGridView extends obsidian.BasesView {
 					bodyEl.createDiv({ cls: "kg-base-placeholder", text: file.path });
 					return true;
 				}
+				this._releaseCard(cardEl);
+				cardEl._kgComponent = this.addChild(new obsidian.Component());
 				if (typeof obsidian.MarkdownRenderer.render === "function") {
-					await obsidian.MarkdownRenderer.render(this.app, `![[${file.path}]]`, bodyEl, file.path, this);
+					await obsidian.MarkdownRenderer.render(this.app, `![[${file.path}]]`, bodyEl, file.path, cardEl._kgComponent);
 				} else {
-					await this._renderMarkdown(`![[${escapeWikiLinkPath(file.path)}]]`, bodyEl, file.path);
+					await this._renderMarkdown(`![[${escapeWikiLinkPath(file.path)}]]`, bodyEl, file.path, cardEl._kgComponent);
 				}
 				cardEl._kgNeedsMarkdownUpgrade = false;
 				return true;
@@ -1819,14 +1960,14 @@ class KeepGridView extends obsidian.BasesView {
 		}
 	}
 
-	async _renderMarkdown(markdown, el, sourcePath) {
+	async _renderMarkdown(markdown, el, sourcePath, component) {
 		if (typeof obsidian.MarkdownRenderer.renderMarkdown === "function") {
-			await obsidian.MarkdownRenderer.renderMarkdown(markdown, el, sourcePath, this);
+			await obsidian.MarkdownRenderer.renderMarkdown(markdown, el, sourcePath, component);
 			return;
 		}
 
 		if (typeof obsidian.MarkdownRenderer.render === "function") {
-			await obsidian.MarkdownRenderer.render(this.app, markdown, el, sourcePath, this);
+			await obsidian.MarkdownRenderer.render(this.app, markdown, el, sourcePath, component);
 		}
 	}
 
@@ -2381,12 +2522,14 @@ class KeepBasesViewPlugin extends obsidian.Plugin {
 		this._maxConcurrentImageProbes = 8;
 		this._cssGeneration = 0;
 		this._views = new Set();
-		const refresh = () => this._refreshViews();
-		this.registerEvent(this.app.workspace.on("css-change", () => { this._cssGeneration++; refresh(); }));
+		this.registerEvent(this.app.workspace.on("css-change", () => { this._cssGeneration++; this._refreshViews(); }));
 		this.app.workspace.onLayoutReady(() => {
 			for (const event of ["create", "modify", "delete", "rename"]) this.registerEvent(this.app.vault.on(event, (file, oldPath) => {
 				if (!/\.(png|jpe?g|gif|webp|svg|avif)$/i.test(file.path) && !/\.(png|jpe?g|gif|webp|svg|avif)$/i.test(oldPath ?? "")) return;
-				this._imageDimensionCache.clear(); refresh();
+				// Entry and image keys contain the path, time and size of image files, so
+				// a normal render finds the cards to replace. Failed probes are retried.
+				for (const [key, value] of this._imageDimensionCache) if (value.expiresAt) this._imageDimensionCache.delete(key);
+				for (const view of this._views) view._debouncedRender();
 			}));
 		});
 		this.addSettingTab(new KeepBasesViewSettingTab(this.app, this));

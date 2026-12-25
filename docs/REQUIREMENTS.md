@@ -81,6 +81,8 @@ Plugin settings apply across views: specific `.base` path (empty by default), op
 - For deep jumps and scroll restoration, measure the required prefix from the beginning rather than mounting cards at estimated positions.
 - Hide content during scroll restoration until the required prefix is ready and the saved scroll position can be applied.
 - Show a fixed, non-interactive `Measuring cards...` status while the visible area or restoration is waiting for measurement; keep the status outside the masonry layout.
+- When only entries change (a note is edited, added, removed, pinned or reordered, or an image file changes), keep the cards whose signature is the same and replace only the others. Measure up to 40 changed cards first, for at most 300 ms, while the current cards stay on screen. The result must equal a full render. View options, plugin settings and CSS changes still render everything.
+- Give each embedded `.base` preview its own component and unload it when its card leaves the page.
 - Reuse section item objects during layout. Keep each item's measured height and image locks throughout the current render and layout epoch, even if its shared cache entry is evicted.
 - Do not change an already mounted card's height, column, or Y coordinate because later cards finish measuring, images finish loading, or a failure TTL expires. Data/configuration changes and explicit resize reflows initiate a new layout as appropriate.
 - Separate the mount range from the measurement range. Calculate mount overscan as `max(600, min(1200, round(2200 / sqrt(columnCount))))` px. Advance prefix measurement toward the viewport bottom plus 2,000 px when scrolling down, or 800 px when scrolling up.
