@@ -233,6 +233,45 @@ function escapeWikiLinkPath(path) {
 	return String(path ?? "").replace(/]/g, "\\]");
 }
 
+// The original colors. styles.css derives the card background from the theme;
+// hex is only the swatch in the color picker.
+const DEFAULT_CARD_COLORS = [
+	{ id: "red", label: "Red", hex: "#f28b82" },
+	{ id: "orange", label: "Orange", hex: "#fbbc04" },
+	{ id: "yellow", label: "Yellow", hex: "#fff475" },
+	{ id: "green", label: "Green", hex: "#ccff90" },
+	{ id: "cyan", label: "Cyan", hex: "#a8f0e0" },
+	{ id: "blue", label: "Blue", hex: "#aecbfa" },
+	{ id: "purple", label: "Purple", hex: "#d7aefb" },
+	{ id: "pink", label: "Pink", hex: "#fdcfe8" },
+];
+
+// Google Keep's colors, used as is for the card background.
+const KEEP_CARD_COLORS = [
+	{ id: "coral", label: "Coral", light: "#faafa8", dark: "#77172e" },
+	{ id: "peach", label: "Peach", light: "#f39f76", dark: "#692b17" },
+	{ id: "sand", label: "Sand", light: "#fff8b8", dark: "#7c4a03" },
+	{ id: "mint", label: "Mint", light: "#e2f6d3", dark: "#264d3b" },
+	{ id: "sage", label: "Sage", light: "#b4ddd3", dark: "#0c625d" },
+	{ id: "fog", label: "Fog", light: "#d4e4ed", dark: "#256377" },
+	{ id: "storm", label: "Storm", light: "#aeccdc", dark: "#284255" },
+	{ id: "dusk", label: "Dusk", light: "#d3bfdb", dark: "#472e5b" },
+	{ id: "blossom", label: "Blossom", light: "#f6e2dd", dark: "#6c394f" },
+	{ id: "clay", label: "Clay", light: "#e9e3d4", dark: "#4b443a" },
+	{ id: "chalk", label: "Chalk", light: "#efeff1", dark: "#232427" },
+];
+
+// The keep_color value for a custom color's name.
+function cardColorId(name) {
+	return name.trim().toLowerCase().replace(/\s+/g, "-");
+}
+
+function applyCardColor(el, color) {
+	el.classList.add("kg-palette-color");
+	el.style.setProperty("--kg-color-light", color.light);
+	el.style.setProperty("--kg-color-dark", color.dark);
+}
+
 class KeepGridView extends obsidian.BasesView {
 	constructor(controller, scrollEl, plugin) {
 		super(controller);
@@ -1149,7 +1188,11 @@ class KeepGridView extends obsidian.BasesView {
 		const cardEl = document.createElement("div");
 		cardEl.className = "kg-card";
 		cardEl.setAttribute("data-path", file.path);
-		if (fm?.keep_color) cardEl.dataset.keepColor = fm.keep_color;
+		if (fm?.keep_color) {
+			cardEl.dataset.keepColor = fm.keep_color;
+			const color = this.plugin.findCardColor(fm.keep_color);
+			if (color?.light) applyCardColor(cardEl, color);
+		}
 
 		const isPinned = fm?.keep_pinned === true || fm?.keep_pinned === "true";
 		if (obsidian.Platform.isMobile && isPinned) {
@@ -1206,18 +1249,8 @@ class KeepGridView extends obsidian.BasesView {
 				return;
 			}
 
-			const currentColor = fm?.keep_color ?? "default";
-			const colors = [
-				{ id: "default", label: "Default", hex: null },
-				{ id: "red", label: "Red", hex: "#f28b82" },
-				{ id: "orange", label: "Orange", hex: "#fbbc04" },
-				{ id: "yellow", label: "Yellow", hex: "#fff475" },
-				{ id: "green", label: "Green", hex: "#ccff90" },
-				{ id: "cyan", label: "Cyan", hex: "#a8f0e0" },
-				{ id: "blue", label: "Blue", hex: "#aecbfa" },
-				{ id: "purple", label: "Purple", hex: "#d7aefb" },
-				{ id: "pink", label: "Pink", hex: "#fdcfe8" },
-			];
+			const currentColor = String(fm?.keep_color ?? "default");
+			const colors = [{ id: "default", label: "Default" }, ...this.plugin.getCardPalette()];
 
 			const palette = document.createElement("div");
 			palette.className = "kg-color-palette";
@@ -1225,7 +1258,9 @@ class KeepGridView extends obsidian.BasesView {
 				const btn = palette.createEl("button", { cls: "kg-color-swatch" });
 				btn.setAttribute("aria-label", color.label);
 				btn.setAttribute("title", color.label);
-				if (color.hex) {
+				if (color.light) {
+					applyCardColor(btn, color);
+				} else if (color.hex) {
 					btn.style.backgroundColor = color.hex;
 				} else {
 					btn.classList.add("kg-color-swatch-default");
@@ -1933,6 +1968,88 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 					this.plugin.settings.enablePerformanceLogging = value;
 					await this.plugin.saveSettings();
 				}));
+
+		this._displayCardColors(containerEl.createDiv());
+	}
+
+	_displayCardColors(sectionEl) {
+		const { settings } = this.plugin;
+		const save = async () => {
+			await this.plugin.saveSettings();
+			this.plugin._refreshViews();
+		};
+		const redraw = () => this._displayCardColors(sectionEl);
+		sectionEl.empty();
+
+		new obsidian.Setting(sectionEl).setName("Card colors").setHeading();
+
+		new obsidian.Setting(sectionEl)
+			.setName("Color palette")
+			.setDesc("Colors offered by \"Change color\". Cards that already have a color from another palette keep it.")
+			.addDropdown(dropdown => dropdown
+				.addOption("default", "Default")
+				.addOption("keep", "Google Keep")
+				.addOption("custom", "Custom")
+				.setValue(settings.cardPalette ?? "default")
+				.onChange(async value => {
+					settings.cardPalette = value;
+					redraw();
+					await save();
+				}));
+
+		if (settings.cardPalette !== "custom") return;
+
+		const colors = settings.customCardColors ??= KEEP_CARD_COLORS.map(color => ({ ...color }));
+		const addPickers = (setting, color, onChange) => {
+			for (const [mode, label] of [["light", "Light"], ["dark", "Dark"]]) {
+				setting.controlEl.createSpan({ cls: "kg-color-mode-label", text: label });
+				setting.addColorPicker(picker => {
+					picker.setValue(color[mode]).onChange(value => {
+						color[mode] = value;
+						return onChange?.();
+					});
+				});
+			}
+			return setting;
+		};
+
+		for (const color of colors) {
+			addPickers(new obsidian.Setting(sectionEl).setName(color.label), color, save)
+				.addExtraButton(button => button
+					.setIcon("trash")
+					.setTooltip(`Remove ${color.label}`)
+					.onClick(async () => {
+						colors.splice(colors.indexOf(color), 1);
+						redraw();
+						await save();
+					}));
+		}
+
+		const added = { label: "", light: "#ffffff", dark: "#333333" };
+		const addSetting = new obsidian.Setting(sectionEl)
+			.setName("Add color")
+			.setDesc("The name is saved in the note's keep_color property.")
+			.setClass("kg-add-color")
+			.addText(text => text
+				.setPlaceholder("Name")
+				.onChange(value => { added.label = value.trim(); }));
+		addPickers(addSetting, added)
+			.addButton(button => button
+				.setButtonText("Add")
+				.onClick(async () => {
+					const id = cardColorId(added.label);
+					if (!id) {
+						new obsidian.Notice("Enter a name for the color.");
+						return;
+					}
+					if (id === "default" || colors.some(color => color.id === id)) {
+						new obsidian.Notice(`There is already a color named "${added.label}".`);
+						return;
+					}
+					colors.push({ id, ...added });
+					redraw();
+					await save();
+				}));
 	}
 }
 
@@ -2022,6 +2139,21 @@ class KeepBasesViewPlugin extends obsidian.Plugin {
 				}
 			},
 		});
+	}
+
+	// The colors offered by "Change color".
+	getCardPalette() {
+		if (this.settings.cardPalette === "keep") return KEEP_CARD_COLORS;
+		if (this.settings.cardPalette === "custom") return this.settings.customCardColors ?? KEEP_CARD_COLORS;
+		return DEFAULT_CARD_COLORS;
+	}
+
+	// The color for a keep_color value. The active palette comes first; the
+	// others follow, so changing the palette does not uncolor existing cards.
+	findCardColor(value) {
+		const id = String(value);
+		return [this.getCardPalette(), DEFAULT_CARD_COLORS, this.settings.customCardColors ?? [], KEEP_CARD_COLORS]
+			.flat().find(color => color.id === id);
 	}
 
 	_probeImageDimensions(spec) {

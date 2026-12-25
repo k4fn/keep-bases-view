@@ -51,6 +51,10 @@ Open **Settings > Community Plugins > Keep Bases View**:
 - **Popup max width (px)** - Maximum width of the edit popup. Default is `800`.
 - **Keep-style checklists on cards** - Cards show a checklist's unchecked items first. Checked items follow under "N Completed items", below greyed copies of their unchecked parents; on phones they are left out. Disabled by default.
 - **Enable performance logging** - Log slow operations to the developer console for troubleshooting.
+- **Card colors** - Palette offered by **Change color**. Cards keep a color from another palette when you switch.
+  - **Default** - The original colors, blended with your theme.
+  - **Google Keep** - Google Keep's colors, for light and dark mode.
+  - **Custom** - Your own list, starting from the Google Keep colors. Add or remove colors, and set each one's light and dark mode color.
 
 ## Card Actions
 
