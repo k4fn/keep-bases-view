@@ -125,6 +125,48 @@ test('strict prefix, pinned dependency, isolated read failure, stable positions'
   assert.equal(h.view._measureEl.childElementCount, 0);
 });
 
+test('column counts follow the orientation on every device', () => {
+  const h = harness(), { view, plugin, window } = h, { classList } = window.document.body;
+  Object.defineProperty(window, 'screen', { value: { width: 400, height: 800 } });
+  const at = (width, height) => {
+    window.innerWidth = width; window.innerHeight = height;
+    return view._getFixedColumns();
+  };
+  plugin.settings = { columnsPortrait: 1, columnsLandscape: 4 };
+  assert.equal(at(390, 350), 4, 'desktop uses the window shape');
+  assert.equal(at(1000, 1200), 1);
+  assert.equal(view._isMobileEvenColumns(), false);
+  classList.add('is-mobile', 'is-phone');
+  assert.equal(at(400, 800), 1);
+  assert.equal(at(400, 350), 1, 'the keyboard does not switch to landscape');
+  assert.equal(at(800, 400), 4);
+  assert.equal(at(390, 350), 1, 'half of a split screen counts as portrait');
+  classList.replace('is-phone', 'is-tablet');
+  assert.equal(at(800, 400), 4);
+});
+
+test('the former even 2-column toggle carries over on mobile only', () => {
+  const { plugin, window } = harness();
+  const both = () => [plugin.getFixedColumns('Portrait'), plugin.getFixedColumns('Landscape')];
+  plugin.settings = { mobileEvenColumns: true };
+  assert.deepEqual(both(), [0, 0], 'desktop keeps the card width');
+  window.document.body.classList.add('is-mobile');
+  assert.deepEqual(both(), [2, 2]);
+  plugin.settings.columnsPortrait = 0;
+  assert.deepEqual(both(), [0, 2], 'a new choice wins');
+  plugin.settings = { mobileEvenColumns: false };
+  assert.deepEqual(both(), [0, 0]);
+});
+
+test('fixed columns fill the width and drop columns in a narrow pane', () => {
+  const { view } = harness();
+  const layout = (width, columns) => ({ ...view._getColumnLayout(width, columns) });
+  assert.deepEqual(layout(384, 1), { columnCount: 1, cardWidth: 384 });
+  assert.deepEqual(layout(384, 2), { columnCount: 2, cardWidth: 188 });
+  assert.deepEqual(layout(784, 4), { columnCount: 4, cardWidth: 190 });
+  assert.deepEqual(layout(300, 5), { columnCount: 3, cardWidth: 94 });
+});
+
 test('warm restoration needs no file reads or measurement', async () => {
   const h = harness(), entries = h.entries(200);
   h.view._renderToken = 1; h.view._renderVirtual(entries, 1, 1800, true); await h.settle();

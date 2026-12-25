@@ -50,6 +50,7 @@ Open **Settings > Community Plugins > Keep Bases View**:
 - **Open in popup** - Open cards in the popup editor by default.
 - **Popup max width (px)** - Maximum width of the edit popup. Default is `800`.
 - **Enable performance logging** - Log slow operations to the developer console for troubleshooting.
+- **Columns in portrait / landscape** - Number of equal-width columns when the screen, or the window on desktop, is taller than wide (1-3) or wider than tall (2-5). A number applies to all devices. `Based on card width` (default) fits as many columns as the card width in the view options allows.
 
 ## Card Actions
 

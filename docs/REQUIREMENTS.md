@@ -11,7 +11,7 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Register a custom Bases view named `Keep Bases View` with the `layout-dashboard` icon.
 - Display `.base` query results as Google Keep-style masonry cards.
 - Use configured card widths for desktop, tablet, and mobile, constrained to the available pane width.
-- Optionally use an even two-column layout on mobile, calculating card width from the available width and gap.
+- Optionally use a fixed number of equal-width columns on all devices, set separately for portrait (1–3) and landscape (2–5), calculating card width from the available width and gap. On desktop, the window shape decides the orientation. Use fewer columns when cards would be narrower than 80 px.
 - Change the number of columns when the pane width changes, instead of stretching cards.
 - Keep horizontal and vertical masonry gaps compact.
 - Split notes with `keep_pinned: true` into a `Pinned` section when pinned notes are enabled.
@@ -45,7 +45,7 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Optionally render embedded `.base` files as card previews.
 - Use Obsidian's Markdown embed renderer for `.base` previews when enabled.
 - Provide view options for title property, image property, image fit, desktop/tablet/mobile card widths, tags, pinned notes, `.base` previews, card preview height, and `.base` preview height.
-- Provide plugin settings for the specific `.base` path, popup behavior, popup width, card move animation, mobile even two-column layout, and performance logging.
+- Provide plugin settings for the specific `.base` path, popup behavior, popup width, card move animation, column counts for portrait and landscape, and performance logging.
 - Provide commands to fuzzy-open any `.base` file and to open a configured `.base` file.
 
 ## View Options and Plugin Settings
@@ -67,7 +67,7 @@ View options are stored per Bases view.
 | Card preview max height | 320 px | 120–800 px |
 | `.base` embed fixed height | 150 px | 80–500 px |
 
-Plugin settings apply across views: specific `.base` path (empty by default), open in popup (enabled), popup max width (800 px), card move animation (enabled), mobile even two-column layout (disabled), and performance logging (disabled).
+Plugin settings apply across views: specific `.base` path (empty by default), open in popup (enabled), popup max width (800 px), card move animation (enabled), columns in portrait and landscape (based on card width, or two on mobile if the former mobile even two-column layout was enabled), and performance logging (disabled).
 
 ## Virtual Masonry Requirements
 
