@@ -1038,6 +1038,12 @@ body.is-mobile .kg-container {
 	background: transparent;
 }
 
+/* On phones Obsidian pins the note header over the top of the note, and on
+   Android it is opaque, so in the popup it covers the title and first lines. */
+.is-phone .kg-edit-modal .view-header {
+	display: none;
+}
+
 /* ── Override Obsidian's "Readable Line Length" inside the modal ── */
 .modal.kg-edit-modal {
 	--file-line-width: 100%;
