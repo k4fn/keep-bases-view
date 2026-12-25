@@ -121,7 +121,7 @@ test('strict prefix, pinned dependency, isolated read failure, stable positions'
   h.view._scrollEl.scrollTop = 0; h.view._renderVirtualWindow();
   assert.equal(v.sections[1].items[1], sameItem);
   for (const [key, transform] of positions) if (v.mounted.has(key)) assert.equal(v.mounted.get(key).style.transform, transform);
-  for (const section of v.sections) for (const card of section.gridEl.children) assert.ok(card._kgVirtualItem.index <= section.measuredPrefixEnd);
+  for (const section of v.sections) for (const card of section.gridEl.querySelectorAll('.kg-virtual-card')) assert.ok(card._kgVirtualItem.index <= section.measuredPrefixEnd);
   assert.equal(h.view._measureEl.childElementCount, 0);
 });
 
@@ -548,4 +548,65 @@ test('checklists: changing the setting or the device class re-measures the cards
   await render(4);
   assert.deepEqual(shown(), ['b', '1 Completed item', 'a']);
   assert.equal(h.reads(), reads);
+});
+
+test('scrolling reuses card slots instead of changing the children of the grid', async () => {
+  const h = harness(), { view } = h;
+  view._renderToken = 1;
+  view._renderVirtual(h.entries(200), 1, 0, false);
+  await h.settle();
+  const [section] = view._virtual.sections;
+  const scrollTo = async top => { view._scrollEl.scrollTop = top; view._renderVirtualWindow(); await h.settle(); };
+  const tour = [1500, 0, 1500, 3000];
+  for (const top of [...tour, ...tour]) await scrollTo(top);
+  const slots = [...section.gridEl.children];
+  for (const top of tour) {
+    await scrollTo(top);
+    assert.equal(section.gridEl.childElementCount, slots.length);
+    assert.ok(slots.every((slot, i) => section.gridEl.children[i] === slot));
+    assert.ok(slots.every(slot => slot.childElementCount <= 1));
+    assert.equal(section.gridEl.querySelectorAll('.kg-virtual-card').length, view._virtual.mounted.size);
+    assert.equal(section.freeSlots.length, slots.length - view._virtual.mounted.size);
+  }
+});
+
+test('small scroll steps keep the mounted window', async () => {
+  const h = harness(), { view } = h;
+  view._renderToken = 1;
+  view._renderVirtual(h.entries(50), 1, 0, false);
+  await h.settle();
+  let renders = 0;
+  const render = view._renderVirtualWindow;
+  view._renderVirtualWindow = function () { renders++; return render.call(this); };
+  const scrollTo = top => { view._scrollEl.scrollTop = top; view._onScroll(); h.frames.splice(0).forEach(fn => fn()); };
+  scrollTo(60); scrollTo(110);
+  assert.equal(renders, 0);
+  scrollTo(130);
+  assert.equal(renders, 1);
+  clearTimeout(view._scrollStopTimer);
+});
+
+test('idle measuring stays a limited distance ahead and never fetches web images', async () => {
+  const run = async (count, setup) => {
+    const h = harness(), { view } = h, entries = h.entries(count);
+    const idle = [], probed = [];
+    h.window.requestIdleCallback = fn => idle.push(fn);
+    h.plugin._probeImageDimensions = async spec => { probed.push(spec.src); return { status: 'ok', naturalWidth: 4, naturalHeight: 3, imageCacheKey: spec.imageCacheKey }; };
+    setup?.(h, entries);
+    view._renderToken = 1;
+    view._renderVirtual(entries, 1, 0, false);
+    await h.settle();
+    const onDemand = view._virtual.sections[0].measuredPrefixEnd;
+    for (let i = 0; i < 200 && idle.length; i++) { idle.splice(0).forEach(fn => fn()); await h.settle(); }
+    assert.equal(idle.length, 0);
+    const [section] = view._virtual.sections;
+    return { onDemand, measured: section.measuredPrefixEnd, mounted: view._virtual.mounted.size, probed };
+  };
+  const long = await run(900);
+  assert.ok(long.measured > long.onDemand);
+  assert.ok(long.measured >= long.mounted - 1 + 300 && long.measured < long.mounted + 310);
+  assert.equal((await run(150)).measured, 149);
+  const web = await run(150, (h, entries) => h.contents.set(entries[140].file.path, '![x](https://example.com/a.png)'));
+  assert.ok(web.measured < 140);
+  assert.deepEqual(web.probed, []);
 });

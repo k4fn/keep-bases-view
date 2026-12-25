@@ -73,7 +73,10 @@ Plugin settings apply across views: specific `.base` path (empty by default), op
 ## Virtual Masonry Requirements
 
 - Use the virtual masonry renderer for all card grids, with absolutely positioned cards and an 8 px gap.
-- Measure card heights in a hidden container before mounting them. Process up to 40 cards per asynchronous batch, fetching and parsing each card independently.
+- Measure card heights in a hidden container before mounting them. Process up to 40 cards per asynchronous batch while the visible area waits, and up to 10 otherwise, fetching and parsing each card independently.
+- While the view is idle, keep measuring up to 300 cards below the mounted window, so that scrolling rarely waits. Idle measuring must not download images from the web.
+- Give each mounted card its own reusable slot element. Do not add or remove direct children of the grid while scrolling: Obsidian's sibling selectors would make the browser recalculate the styles of every mounted card.
+- Keep the mounted cards until the view has scrolled 120 px, and keep the scroll container composited (`will-change: scroll-position`) so that displays below 150% scaling do not repaint every card in each frame.
 - Follow strict prefix order: within each section, only mount cards at or before the last consecutively measured item. Finish measuring all Pinned cards before mounting any Others cards.
 - For deep jumps and scroll restoration, measure the required prefix from the beginning rather than mounting cards at estimated positions.
 - Hide content during scroll restoration until the required prefix is ready and the saved scroll position can be applied.

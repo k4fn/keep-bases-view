@@ -13,6 +13,9 @@
 	container-type: inline-size;
 	overflow-anchor: auto;
 	position: relative;
+	/* Without this, displays below 150% scaling scroll on the main thread and
+	   repaint every mounted card in each frame. */
+	will-change: scroll-position;
 }
 
 .kg-content {

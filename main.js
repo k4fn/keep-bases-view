@@ -5,6 +5,14 @@ const obsidian = require("obsidian");
 const KEEP_VIEW_TYPE = "keep-grid-view";
 const HOVER_SOURCE = "keep-bases-view";
 const DEBOUNCE_MS = 50;
+// Scrolling less than this keeps the mounted cards as they are. The smallest
+// overscan is 600px, so no gap can show.
+const WINDOW_STEP_PX = 120;
+const MEASURE_BATCH = 40;
+// Smaller batches keep frames short while no visible card is waiting.
+const BACKGROUND_MEASURE_BATCH = 10;
+// How many cards below the window are measured while the view is idle.
+const IDLE_MEASURE_AHEAD = 300;
 
 function lruSet(cache, key, value, limit) {
 	cache.delete(key); cache.set(key, value);
@@ -357,6 +365,7 @@ class KeepGridView extends obsidian.BasesView {
 			this._scrollStopTimer = setTimeout(() => {
 				this._scrolling = false;
 				this._scrollEl.removeClass("kg-scrolling");
+				this._scheduleIdleMeasure();
 				const card = document.elementFromPoint(this._lastClientX ?? -1, this._lastClientY ?? -1)?.closest?.(".kg-card");
 				if (card && this._contentEl.contains(card)) card._kgEnsureButtons?.();
 			}, 120);
@@ -368,7 +377,7 @@ class KeepGridView extends obsidian.BasesView {
 				this._scrollDirection = scrollTop >= this._lastScrollTop ? 1 : -1;
 				this._lastScrollTop = scrollTop;
 				this._saveScrollPosition(scrollTop, false);
-				if (this._virtual) {
+				if (this._virtual && Math.abs(scrollTop - (this._virtual.renderedTop ?? Infinity)) >= WINDOW_STEP_PX) {
 					this._renderVirtualWindow();
 				}
 			});
@@ -675,6 +684,7 @@ class KeepGridView extends obsidian.BasesView {
 				entries: sections[sectionIndex].entries,
 				sectionEl,
 				gridEl,
+				freeSlots: [],
 				items: [],
 				height: 0,
 			});
@@ -730,7 +740,7 @@ class KeepGridView extends obsidian.BasesView {
 					const cached = this._getLayoutCache(item);
 					Object.assign(item, cached ?? { height: item.estimatedHeight, measured: false, imageLocks: [] });
 					if (changed && item.mountedEl) {
-						item.mountedEl.remove(); this._virtual.mounted.delete(item.key); item.mountedEl = null;
+						this._unmountVirtualCard(item.mountedEl);
 					}
 				}
 				if (item.measured && item.index === section.measuredPrefixEnd + 1) section.measuredPrefixEnd++;
@@ -797,6 +807,7 @@ class KeepGridView extends obsidian.BasesView {
 		const v = this._virtual;
 		const top = v.restoring ? v.targetScrollTop : this._scrollEl.scrollTop;
 		const bottom = top + this._scrollEl.clientHeight;
+		v.renderedTop = top;
 		const overscan = Math.max(600, Math.min(1200, Math.round(2200 / Math.sqrt(v.columnCount))));
 		const keep = new Set();
 		let precedingComplete = true, waiting = false, visibleWaiting = false;
@@ -817,9 +828,7 @@ class KeepGridView extends obsidian.BasesView {
 			if (first && section.top + first.y <= bottom + (this._scrollDirection >= 0 ? 2000 : 800)) waiting = true;
 			precedingComplete &&= !first;
 		}
-		for (const [key, card] of v.mounted) if (!keep.has(key)) {
-			card.remove(); card._kgVirtualItem.mountedEl = null; v.mounted.delete(key);
-		}
+		for (const [key, card] of v.mounted) if (!keep.has(key)) this._unmountVirtualCard(card);
 		for (const item of v.preparedItems ?? []) {
 			if (item.preparedEl) { item.preparedEl.remove(); item.preparedEl = null; }
 		}
@@ -828,13 +837,14 @@ class KeepGridView extends obsidian.BasesView {
 		if (waiting) {
 			const done = v.sections.reduce((n, section) => n + section.measuredPrefixEnd + 1, 0);
 			this._statusEl.textContent = `Measuring cards... (${done} / ${v.sections.reduce((n, section) => n + section.items.length, 0)})`;
-			void this._processMeasureQueue();
+			void this._processMeasureQueue(visibleWaiting || v.restoring ? MEASURE_BATCH : BACKGROUND_MEASURE_BATCH);
 		} else if (v.restoring) {
 			this._scrollEl.scrollTop = v.targetScrollTop;
 			v.restoring = false;
 			this._scrollEl.removeClass("kg-restoring-scroll");
 			this._perfLog("scrollRestore", { elapsed: performance.now() - this._renderStartedAt, target: v.targetScrollTop, layoutPasses: this._layoutPasses });
 		}
+		if (!waiting) this._scheduleIdleMeasure();
 		if (!v.firstVisible && !visibleWaiting && v.mounted.size) {
 			v.firstVisible = true;
 			this._perfLog("firstVisible", { elapsed: performance.now() - this._renderStartedAt, layoutPasses: this._layoutPasses });
@@ -855,7 +865,12 @@ class KeepGridView extends obsidian.BasesView {
 		cardEl.addClass("kg-virtual-card");
 		cardEl._kgVirtualItem = item;
 		this._positionVirtualCard(cardEl, item);
-		section.gridEl.appendChild(cardEl);
+		// Each card gets a slot of its own, and empty slots are reused. Obsidian's
+		// stylesheet has sibling selectors, so adding or removing a direct child of
+		// the grid makes the browser recalculate the styles of every mounted card.
+		const slotEl = section.freeSlots.pop() ?? section.gridEl.createDiv({ cls: "kg-virtual-slot" });
+		slotEl._kgSection = section;
+		slotEl.appendChild(cardEl);
 		this._virtual.mounted.set(item.key, cardEl);
 		item.mountedEl = cardEl;
 		const origin = item._kgResizeOrigin;
@@ -879,7 +894,39 @@ class KeepGridView extends obsidian.BasesView {
 		return cardEl;
 	}
 
-	async _processMeasureQueue() {
+	_unmountVirtualCard(cardEl) {
+		const item = cardEl._kgVirtualItem, slotEl = cardEl.parentElement;
+		cardEl.remove();
+		if (slotEl?._kgSection) slotEl._kgSection.freeSlots.push(slotEl);
+		item.mountedEl = null;
+		this._virtual.mounted.delete(item.key);
+	}
+
+	// Measures cards further down while nothing else is going on, so that they
+	// are ready when the user scrolls to them.
+	_scheduleIdleMeasure() {
+		if (this._idleMeasureScheduled) return;
+		this._idleMeasureScheduled = true;
+		const run = () => {
+			this._idleMeasureScheduled = false;
+			const v = this._virtual;
+			// The end of a scroll and the end of a batch schedule this again.
+			if (!v || v.width <= 1 || this._scrolling || this._batchRun || v.idleBlocked) return;
+			const section = v.sections.find(section => section.measuredPrefixEnd + 1 < section.items.length);
+			if (!section) return;
+			let lastMounted = -1;
+			for (const card of v.mounted.values()) {
+				const item = card._kgVirtualItem;
+				if (section.items[item.index] === item) lastMounted = Math.max(lastMounted, item.index);
+			}
+			if (section.measuredPrefixEnd - lastMounted >= IDLE_MEASURE_AHEAD) return;
+			void this._processMeasureQueue(BACKGROUND_MEASURE_BATCH, true);
+		};
+		if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 1000 });
+		else setTimeout(run, 50);
+	}
+
+	async _processMeasureQueue(batchSize = MEASURE_BATCH, idle = false) {
 		// Stretched cards have a temporary width; heights are measured once resizing settles.
 		if (this._batchRun || this._resizeSettleTimer) return;
 		this._measurePaused = false;
@@ -891,18 +938,24 @@ class KeepGridView extends obsidian.BasesView {
 		try {
 			const section = v.sections.find(section => section.measuredPrefixEnd + 1 < section.items.length);
 			if (!section) return;
-			const items = section.items.slice(section.measuredPrefixEnd + 1, section.measuredPrefixEnd + 41);
+			const items = section.items.slice(section.measuredPrefixEnd + 1, section.measuredPrefixEnd + 1 + batchSize);
 			const results = await Promise.all(items.map(async item => {
 				try {
 					const source = /^(md|txt)$/.test(item.entry.file.extension) ? await this._getPreviewSource(item.entry.file, 25, 1000) : { markdown: null };
 					if (!valid()) return { item, source, imageLocks: [] };
 					const parsedBlocks = this._parsePreviewBlocks(source.markdown ?? "", item.entry);
 					const images = this._previewImages ? parsedBlocks.filter(block => block.type === "image").map(block => block.value) : [];
+					// Do not download images from the web for cards the user may never reach.
+					if (idle && images.some(image => /^https?:/i.test(image.src ?? "") && !this.plugin._imageDimensionCache.has(image.imageCacheKey))) {
+						v.idleBlocked = true;
+						return { item, source, imageLocks: [] };
+					}
 					const locks = await Promise.all(images.map(async image => ({ ...image, ...await this._probeImageDimensions(image) })));
 					return { item, source, parsedBlocks, imageLocks: locks };
 				} catch (_) { return { item, source: { markdown: null }, imageLocks: [], readFailed: true }; }
 			}));
-			if (!valid()) return;
+			if (!valid() || (idle && v.idleBlocked)) return;
+			v.idleBlocked = false;
 			this._measureEl.style.width = `${v.cardWidth}px`;
 			const fragment = document.createDocumentFragment();
 			for (const result of results) {
