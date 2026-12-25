@@ -187,8 +187,11 @@ body.is-mobile .kg-container {
 .theme-dark .kg-palette-color { --kg-palette-bg: var(--kg-color-dark); }
 .kg-card.kg-palette-color.kg-palette-color {
 	--kg-card-bg: var(--kg-palette-bg);
-	--kg-card-border: color-mix(in srgb, var(--kg-palette-bg) 85%, var(--text-normal));
+	--kg-card-border: var(--kg-palette-bg);
+	/* Faint text, such as completed checklist items, is unreadable on a solid color. */
+	--text-faint: var(--text-muted);
 }
+.kg-palette-color .kg-lite-ghost { opacity: 0.7; }
 
 
 /* ── Pin icon ──────────────────────────────────────────────── */
