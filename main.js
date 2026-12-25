@@ -77,6 +77,17 @@ function escapeWikiLinkPath(path) {
 	return String(path ?? "").replace(/]/g, "\\]");
 }
 
+const MAX_COLUMNS = 20;
+const MIN_COLUMN_WIDTH = 80;
+
+// Empty input gives 0 (based on card width); anything but a whole number in range gives null.
+function parseColumnCount(value) {
+	const text = value.normalize("NFKC").trim();
+	if (text === "") return 0;
+	const count = /^\d+$/.test(text) ? Number(text) : 0;
+	return count >= 1 && count <= MAX_COLUMNS ? count : null;
+}
+
 function isMobileLayout() {
 	return document.body.classList.contains("is-phone") || document.body.classList.contains("is-mobile");
 }
@@ -382,8 +393,8 @@ class KeepGridView extends obsidian.BasesView {
 	_getColumnLayout(contentWidth, fixedColumns = this._getFixedColumns()) {
 		const gap = this._masonryGap;
 		if (fixedColumns > 0) {
-			// Use fewer columns in a narrow pane rather than cards under 80px.
-			const columnCount = Math.max(1, Math.min(fixedColumns, Math.floor((contentWidth + gap) / (80 + gap))));
+			// Use fewer columns in a narrow pane rather than cards under the minimum width.
+			const columnCount = Math.max(1, Math.min(fixedColumns, Math.floor((contentWidth + gap) / (MIN_COLUMN_WIDTH + gap))));
 			return { columnCount, cardWidth: Math.max(1, Math.floor((contentWidth - gap * (columnCount - 1)) / columnCount)) };
 		}
 		const cardWidth = Math.max(1, Math.min(this.currentCardWidth, contentWidth));
@@ -1739,8 +1750,8 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 
-		this._addColumnsSetting("Portrait", "Used when the screen or desktop window is taller than wide.", [1, 2, 3]);
-		this._addColumnsSetting("Landscape", "Used when the screen or desktop window is wider than tall.", [2, 3, 4, 5]);
+		this._addColumnsSetting("Portrait", "Used when the screen or desktop window is taller than wide.");
+		this._addColumnsSetting("Landscape", "Used when the screen or desktop window is wider than tall.");
 
 		new obsidian.Setting(containerEl)
 			.setName("Enable performance logging")
@@ -1753,20 +1764,26 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 				}));
 	}
 
-	_addColumnsSetting(orientation, usage, counts) {
+	_addColumnsSetting(orientation, usage) {
 		new obsidian.Setting(this.containerEl)
 			.setName(`Columns in ${orientation.toLowerCase()}`)
-			.setDesc(`${usage} A number applies to all devices, including desktop. "Based on card width" fits as many columns as the card width in the view options allows.`)
-			.addDropdown(dropdown => {
-				dropdown.addOption("0", "Based on card width");
-				for (const count of counts) dropdown.addOption(String(count), String(count));
-				dropdown
-					.setValue(String(this.plugin.getFixedColumns(orientation)))
-					.onChange(async value => {
-						this.plugin.settings[`columns${orientation}`] = Number(value);
-						await this.plugin.saveSettings();
-						for (const view of this.plugin._views) view._scheduleResizeAnimation();
-					});
+			.setDesc(`${usage} Enter 1 to ${MAX_COLUMNS}, or leave empty to use the card width from the view options. A number applies to all devices; narrow screens may show fewer columns.`)
+			.addText(text => {
+				const key = `columns${orientation}`;
+				const shown = () => String(this.plugin.getFixedColumns(orientation) || "");
+				text.setPlaceholder("Based on card width").setValue(shown());
+				text.inputEl.inputMode = "numeric";
+				// Typing 25 passes through a valid 2, so invalid input goes back to the value before editing.
+				let before = this.plugin.settings[key];
+				text.inputEl.addEventListener("focus", () => { before = this.plugin.settings[key]; });
+				text.inputEl.addEventListener("blur", () => { text.setValue(shown()); });
+				text.onChange(async value => {
+					const count = parseColumnCount(value) ?? before;
+					if (count === this.plugin.settings[key]) return;
+					this.plugin.settings[key] = count;
+					await this.plugin.saveSettings();
+					for (const view of this.plugin._views) view._scheduleResizeAnimation();
+				});
 			});
 	}
 }

@@ -158,6 +158,12 @@ test('the former even 2-column toggle carries over on mobile only', () => {
   assert.deepEqual(both(), [0, 0]);
 });
 
+test('column input accepts whole numbers from 1 to 20 or empty', () => {
+  const { parseColumnCount } = harness().context;
+  for (const [text, count] of [['', 0], [' ', 0], ['1', 1], [' 7 ', 7], ['20', 20], ['３', 3]]) assert.equal(parseColumnCount(text), count, text);
+  for (const text of ['0', '21', '2.5', '-1', '1e1', 'abc']) assert.equal(parseColumnCount(text), null, text);
+});
+
 test('fixed columns fill the width and drop columns in a narrow pane', () => {
   const { view } = harness();
   const layout = (width, columns) => ({ ...view._getColumnLayout(width, columns) });
@@ -165,6 +171,7 @@ test('fixed columns fill the width and drop columns in a narrow pane', () => {
   assert.deepEqual(layout(384, 2), { columnCount: 2, cardWidth: 188 });
   assert.deepEqual(layout(784, 4), { columnCount: 4, cardWidth: 190 });
   assert.deepEqual(layout(300, 5), { columnCount: 3, cardWidth: 94 });
+  assert.deepEqual(layout(384, 20), { columnCount: 4, cardWidth: 90 });
 });
 
 test('warm restoration needs no file reads or measurement', async () => {

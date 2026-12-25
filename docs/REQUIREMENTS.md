@@ -11,7 +11,7 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Register a custom Bases view named `Keep Bases View` with the `layout-dashboard` icon.
 - Display `.base` query results as Google Keep-style masonry cards.
 - Use configured card widths for desktop, tablet, and mobile, constrained to the available pane width.
-- Optionally use a fixed number of equal-width columns on all devices, set separately for portrait (1–3) and landscape (2–5), calculating card width from the available width and gap. On desktop, the window shape decides the orientation. Use fewer columns when cards would be narrower than 80 px.
+- Optionally use a fixed number of equal-width columns on all devices, entered separately for portrait and landscape (whole numbers from 1 to 20, empty for the card width), calculating card width from the available width and gap. On desktop, the window shape decides the orientation. Use fewer columns when cards would be narrower than 80 px.
 - Change the number of columns when the pane width changes, instead of stretching cards.
 - Keep horizontal and vertical masonry gaps compact.
 - Split notes with `keep_pinned: true` into a `Pinned` section when pinned notes are enabled.
