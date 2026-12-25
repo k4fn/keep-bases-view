@@ -125,6 +125,33 @@ test('strict prefix, pinned dependency, isolated read failure, stable positions'
   assert.equal(h.view._measureEl.childElementCount, 0);
 });
 
+test('card colors come from the active palette, then from the other palettes', () => {
+  const h = harness(), [entry] = h.entries(1);
+  const custom = { id: 'my-lime', label: 'My lime', light: '#ddffaa', dark: '#334400' };
+  const bg = value => {
+    const card = h.view._createCard(entry, { keep_color: value }, {});
+    assert.equal(card.dataset.keepColor, String(value));
+    return card.classList.contains('kg-palette-color') ? card.style.getPropertyValue('--kg-color-light') : null;
+  };
+  // Without settings the original colors stay with styles.css.
+  assert.equal(h.plugin.getCardPalette()[0].id, 'red');
+  assert.equal(bg('red'), null);
+  assert.equal(bg('coral'), '#faafa8');
+  assert.equal(bg('unknown'), null);
+
+  h.plugin.settings = { cardPalette: 'keep', customCardColors: [custom, { ...custom, id: '2024' }] };
+  assert.equal(h.plugin.getCardPalette()[0].id, 'coral');
+  assert.equal(bg('red'), null);
+  assert.equal(bg('my-lime'), '#ddffaa');
+  assert.equal(bg(2024), '#ddffaa');
+
+  // A custom color wins over a built-in one with the same name.
+  h.plugin.settings = { cardPalette: 'custom', customCardColors: [{ ...custom, id: 'red' }] };
+  assert.equal(h.plugin.getCardPalette().length, 1);
+  assert.equal(bg('red'), '#ddffaa');
+  assert.equal(bg('coral'), '#faafa8');
+});
+
 test('warm restoration needs no file reads or measurement', async () => {
   const h = harness(), entries = h.entries(200);
   h.view._renderToken = 1; h.view._renderVirtual(entries, 1, 1800, true); await h.settle();

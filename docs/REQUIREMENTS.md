@@ -21,6 +21,7 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Use the Bases-provided scroll element as the only vertical scroll container.
 - Allow pinning and unpinning Markdown notes via `keep_pinned` frontmatter.
 - Allow card color changes on Markdown notes via `keep_color` frontmatter.
+- Offer the default, Google Keep, or a custom color palette. Palette and custom colors have a light and a dark mode color. Cards keep a color from another palette as long as it is defined.
 - Allow deleting a file after confirmation by moving it to the Obsidian trash.
 - Show a context menu with open in new tab, pin/unpin, color, and delete actions.
 - Show desktop hover controls for pin, color, and delete actions.
@@ -45,7 +46,7 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Optionally render embedded `.base` files as card previews.
 - Use Obsidian's Markdown embed renderer for `.base` previews when enabled.
 - Provide view options for title property, image property, image fit, desktop/tablet/mobile card widths, tags, pinned notes, `.base` previews, card preview height, and `.base` preview height.
-- Provide plugin settings for the specific `.base` path, popup behavior, popup width, card move animation, mobile even two-column layout, and performance logging.
+- Provide plugin settings for the specific `.base` path, popup behavior, popup width, card move animation, mobile even two-column layout, performance logging, and card colors.
 - Provide commands to fuzzy-open any `.base` file and to open a configured `.base` file.
 
 ## View Options and Plugin Settings
