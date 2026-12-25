@@ -50,6 +50,10 @@ Open **Settings > Community Plugins > Keep Bases View**:
 - **Open in popup** - Open cards in the popup editor by default.
 - **Popup max width (px)** - Maximum width of the edit popup. Default is `800`.
 - **Enable performance logging** - Log slow operations to the developer console for troubleshooting.
+- **Card colors** - Palette offered by **Change color**. Cards keep a color from another palette when you switch.
+  - **Default** - The original colors, blended with your theme.
+  - **Google Keep** - Google Keep's colors, for light and dark mode.
+  - **Custom** - Your own list, starting from the Google Keep colors. Add or remove colors, and set each one's light and dark mode color.
 
 ## Card Actions
 

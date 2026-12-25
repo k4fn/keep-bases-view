@@ -182,6 +182,14 @@ body.is-mobile .kg-container {
 .kg-card[data-keep-color="purple"] { --kg-card-bg: color-mix(in srgb, var(--color-purple) 15%, var(--background-primary)); --kg-card-border: color-mix(in srgb, var(--color-purple) 30%, var(--background-modifier-border)); }
 .kg-card[data-keep-color="pink"] { --kg-card-bg: color-mix(in srgb, var(--color-pink) 15%, var(--background-primary)); --kg-card-border: color-mix(in srgb, var(--color-pink) 30%, var(--background-modifier-border)); }
 
+/* Google Keep and custom colors: the element carries a light and a dark color. */
+.theme-light .kg-palette-color { --kg-palette-bg: var(--kg-color-light); }
+.theme-dark .kg-palette-color { --kg-palette-bg: var(--kg-color-dark); }
+.kg-card.kg-palette-color.kg-palette-color {
+	--kg-card-bg: var(--kg-palette-bg);
+	--kg-card-border: color-mix(in srgb, var(--kg-palette-bg) 85%, var(--text-normal));
+}
+
 
 /* ── Pin icon ──────────────────────────────────────────────── */
 .kg-card-pin {
@@ -848,11 +856,13 @@ body.is-mobile .kg-container {
 	position: fixed;
 	z-index: 9999;
 	display: flex;
-	flex-direction: row;
+	flex-flow: row wrap;
 	align-items: center;
 	gap: 6px;
 	width: max-content;
-	max-width: calc(100vw - 24px);
+	max-width: min(424px, calc(100vw - 24px));
+	max-height: calc(100vh - 24px);
+	overflow-y: auto;
 	padding: 8px 10px;
 	background: var(--background-primary);
 	border: 1px solid var(--background-modifier-border);
@@ -940,6 +950,25 @@ body.is-mobile .kg-container {
 
 .theme-dark .kg-color-check .svg-icon {
 	color: rgba(255, 255, 255, 0.9);
+}
+
+.kg-color-swatch.kg-palette-color {
+	background-color: var(--kg-palette-bg);
+	border-color: color-mix(in srgb, var(--kg-palette-bg) 85%, var(--text-normal));
+}
+
+.kg-color-mode-label {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+/* On phones the name field gets a line of its own. */
+.is-phone .kg-add-color .setting-item-control {
+	flex-wrap: wrap;
+}
+
+.is-phone .kg-add-color input[type="text"] {
+	flex: 1 0 100%;
 }
 
 /* Default (no color) swatch */
