@@ -22,16 +22,16 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Allow pinning and unpinning Markdown notes via `keep_pinned` frontmatter.
 - Allow card color changes on Markdown notes via `keep_color` frontmatter.
 - Offer the default, Google Keep, or a custom color palette. Palette and custom colors have a light and a dark mode color. Cards keep a color from another palette as long as it is defined.
-- Allow deleting a file after confirmation by moving it to the Obsidian trash.
+- Allow deleting a file after confirmation by moving it to the system trash, or to the vault's `.trash` folder when the system trash is not available.
 - Show a context menu with open in new tab, pin/unpin, color, and delete actions.
 - Show desktop hover controls for pin, color, and delete actions.
 - Create desktop controls lazily on hover; show the pinned indicator immediately for pinned cards. Use the context menu for mobile actions.
 - Open a clicked card in a popup editor by default.
-- Open a clicked card in a normal Obsidian leaf when the popup setting is disabled or a modifier key is used.
-- Trigger Obsidian hover previews for cards.
+- Open a clicked card in the current tab when the popup setting is disabled, or in a new tab, split, or window according to Obsidian's modifier keys.
+- Trigger Obsidian hover previews for cards. By default they require the `Ctrl` / `Cmd` key.
 - Display a configurable title property, falling back to the file basename/name.
 - Display selected Bases properties, excluding duplicate title and file-name properties.
-- Display tags from frontmatter and inline metadata when enabled.
+- Display up to five tags from frontmatter and inline metadata when enabled.
 - Display an optional cover image from a configured property.
 - Support cover image `cover` and `contain` fit modes.
 - Render Markdown and text body previews with a lightweight renderer only.
@@ -40,13 +40,14 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Extract at most the first 25 body lines and 1,000 characters; bound visible preview lines according to the configured preview height.
 - Allow body image previews to be disabled independently of cover images.
 - Represent common Markdown structures in lightweight previews where practical, including paragraphs, headings, bullet lines, task checkboxes, code blocks, tables, callouts, and images.
+- Optionally show checklists as Google Keep does: unchecked items stay on top, and checked items follow their list under `N Completed items`, below greyed copies of parents that stay on top. An item with an unchecked descendant stays on top. On phones, leave checked items out and end the list with `+ N ticked items`. Apply the preview line and character limits after this rearrangement, and leave lists in blockquotes and callouts as written.
 - Add a bottom fade only when preview content is actually clipped or truncated.
 - Hide body preview spacing when a file has no renderable body preview.
 - Hide tag spacing when tags are disabled or absent.
 - Optionally render embedded `.base` files as card previews.
 - Use Obsidian's Markdown embed renderer for `.base` previews when enabled.
-- Provide view options for title property, image property, image fit, desktop/tablet/mobile card widths, tags, pinned notes, `.base` previews, card preview height, and `.base` preview height.
-- Provide plugin settings for the specific `.base` path, popup behavior, popup width, card move animation, column counts for portrait and landscape, performance logging, and card colors.
+- Provide view options for title property, image property, image fit, desktop/tablet/mobile card widths, tags, pinned notes, `.base` previews, body images, card preview height, and `.base` preview height.
+- Provide plugin settings for the specific `.base` path, popup behavior, popup width, Keep-style checklists, card move animation, column counts for portrait and landscape, performance logging, and card colors.
 - Provide commands to fuzzy-open any `.base` file and to open a configured `.base` file.
 
 ## View Options and Plugin Settings
@@ -68,7 +69,7 @@ View options are stored per Bases view.
 | Card preview max height | 320 px | 120–800 px |
 | `.base` embed fixed height | 150 px | 80–500 px |
 
-Plugin settings apply across views: specific `.base` path (empty by default), open in popup (enabled), popup max width (800 px), card move animation (enabled), columns in portrait and landscape (based on card width, or two on mobile if the former mobile even two-column layout was enabled), and performance logging (disabled).
+Plugin settings apply across views: specific `.base` path (empty by default), open in popup (enabled), popup max width (800 px), Keep-style checklists (disabled), card move animation (enabled), columns in portrait and landscape (based on card width, or two on mobile if the former mobile even two-column layout was enabled), performance logging (disabled), and color palette (default).
 
 ## Virtual Masonry Requirements
 
@@ -106,12 +107,12 @@ Plugin settings apply across views: specific `.base` path (empty by default), op
 | Cache | Capacity | Contents / key inputs |
 | --- | --- | --- |
 | Card layout | 10,000 entries | Height, clipping, parsed preview blocks, source, image locks, and failure expiry; keyed by entry signature and layout configuration |
-| Raw preview text | 3,000 entries | Extracted Markdown and truncation; keyed by file path, mtime, size, line limit, and character limit |
+| Raw preview text | 3,000 entries | Extracted Markdown and truncation; keyed by file path, mtime, size, line limit, character limit, and checklist mode |
 | Image dimensions | 2,000 entries | Natural dimensions or failed status/expiry; keyed by resolved Vault path/mtime/size, external URL, or unresolved link |
 
 - Apply least-recently-used eviction, refreshing access order on cache hits.
 - Include file path/stat, frontmatter, inline tags, selected property values, title/cover values, and resolved embedded-file signatures in each entry signature.
-- Include actual rendered card width, title/cover settings, fit mode, preview limits, visibility toggles, ordered displayed properties, CSS generation, device pixel ratio, and container font size in the layout configuration key.
+- Include actual rendered card width, title/cover settings, fit mode, preview limits, visibility toggles, checklist mode, ordered displayed properties, CSS generation, device pixel ratio, and container font size in the layout configuration key.
 - Validate cached body-image locks by re-resolving local links, including standard Markdown image links. Detect missing-to-resolved changes, deletion, and file stat changes.
 - Invalidate expired card failures on the next render or relevant layout change. Do not persist read/parse failure fallbacks in the raw preview or card layout caches.
 
@@ -144,4 +145,4 @@ Plugin settings apply across views: specific `.base` path (empty by default), op
 - Cover prefix dependencies, isolated failures, warm restoration, stale epoch rejection, cache eviction, image probe sharing/concurrency/timeout/TTL, image invalidation, and scroll interactions with automated regression tests.
 - Run `npm test`, `npm run check`, and `git diff --check` for implementation changes.
 - Treat actual pixel stability, natural image appearance, and frame-time improvements as Obsidian runtime validation, separate from mocked-layout tests.
-- The optimization plan's restoration and deep-jump timings are performance targets, not established guarantees. See [performance validation](performance-validation.md) for coverage and remaining real-device measurements, and [the optimization plan](performance-optimization-plan.md) for design background.
+- See [performance validation](performance-validation.md) for automated coverage, diagnostic logs, and manual checks.
