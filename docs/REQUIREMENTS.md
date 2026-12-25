@@ -86,7 +86,7 @@ Plugin settings apply across views: specific `.base` path (empty by default), op
 - If a card's body read or parse fails, measure a no-body-preview fallback and continue the prefix. Keep this fallback only in the current render, allowing a later update to retry.
 - After asynchronous reads or image probes, discard results if the render token or layout epoch changed.
 - Recalculate layout when actual card width, pane width, relevant configuration, CSS generation, or result data changes.
-- With a fixed column count, resizing changes every card width. While resizing continues, only stretch cards horizontally and keep their heights and columns; remeasure once after 150 ms without a width change. Lay out at once when the orientation or the number of columns changes.
+- With a fixed column count, resizing changes every card width. While resizing continues, only stretch cards horizontally and keep their heights and columns; remeasure once after 150 ms without a width change, and not while a pointer button is held, so pauses during a sidebar drag do not remeasure. Lay out at once when the orientation or the number of columns changes.
 - Keep mobile bottom padding large enough that floating Obsidian controls do not hide the last cards.
 
 ## Image Requirements

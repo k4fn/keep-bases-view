@@ -176,6 +176,10 @@ test('resizing with fixed columns stretches mounted cards and remeasures once it
   assert.equal(item.height, height);
   assert.equal(item.x, 227);
 
+  plugin._pointerDown = true;
+  await new Promise(resolve => setTimeout(resolve, 200)); await h.settle();
+  assert.equal(built, 0, 'a pause while dragging does not remeasure');
+  plugin._pointerDown = false;
   await new Promise(resolve => setTimeout(resolve, 200)); await h.settle();
   assert.ok(built > 0 && built <= entries.length);
   assert.ok([...view._virtual.mounted.values()].every(card => card.style.width === '219px'));
@@ -346,7 +350,7 @@ test('all image vault events and CSS changes invalidate open views', async () =>
   app.workspace.on = (event, handler) => { handlers.set(event, handler); };
   app.workspace.onLayoutReady = fn => fn();
   app.vault.on = (event, handler) => { handlers.set(event, handler); };
-  Object.assign(h.plugin, { app, loadSettings: async () => {}, registerEvent() {}, addSettingTab() {},
+  Object.assign(h.plugin, { app, loadSettings: async () => {}, registerEvent() {}, registerDomEvent() {}, addSettingTab() {},
     registerHoverLinkSource() {}, registerBasesView() {}, addCommand() {} });
   await h.plugin.onload();
   let refreshed = 0;

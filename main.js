@@ -607,7 +607,7 @@ class KeepGridView extends obsidian.BasesView {
 					const item = column[i];
 					if (item.index > section.measuredPrefixEnd) { waiting = true; if (item.y + section.top <= bottom && item.y + section.top + item.height >= top) visibleWaiting = true; continue; }
 					keep.add(item.key);
-					if (!v.mounted.has(item.key)) this._mountVirtualCard(section, item);
+					if (!v.mounted.has(item.key)) this._mountVirtualCard(section, item, top, bottom);
 				}
 			}
 			const first = section.items[section.measuredPrefixEnd + 1];
@@ -645,7 +645,8 @@ class KeepGridView extends obsidian.BasesView {
 		}
 	}
 
-	_mountVirtualCard(section, item) {
+	// Takes the visible range because reading it here would force a reflow for every mounted card.
+	_mountVirtualCard(section, item, top, bottom) {
 		const cardEl = item.preparedEl ?? this._buildMeasuredCard(item);
 		item.preparedEl = null;
 		cardEl.removeClass("kg-virtual-measuring");
@@ -658,7 +659,6 @@ class KeepGridView extends obsidian.BasesView {
 		const origin = item._kgResizeOrigin;
 		delete item._kgResizeOrigin;
 		if (origin && origin.epoch === this._layoutEpoch && this.plugin.settings.enableAnimation !== false) {
-			const top = this._scrollEl.scrollTop, bottom = top + this._scrollEl.clientHeight;
 			const newTop = section.top + item.y;
 			if ((origin.top + origin.height >= top && origin.top <= bottom) || (newTop + item.height >= top && newTop <= bottom)) {
 				const from = `translate3d(${origin.x}px, ${origin.top - section.top}px, 0)`;
@@ -891,18 +891,20 @@ class KeepGridView extends obsidian.BasesView {
 		this._layoutEpoch++; // Discard a measurement batch started at the previous width.
 		v.width = contentWidth;
 		v.cardWidth = cardWidth;
-		this._scrollEl.style.setProperty("--kg-card-width", `${cardWidth}px`);
-		for (const section of v.sections) {
-			section.gridEl.style.setProperty("--kg-card-width", `${cardWidth}px`);
-			for (const item of section.items) item.x = item.column * (cardWidth + this._masonryGap);
-		}
+		for (const section of v.sections) for (const item of section.items) item.x = item.column * (cardWidth + this._masonryGap);
 		for (const [, cardEl] of v.mounted) this._positionVirtualCard(cardEl, cardEl._kgVirtualItem);
 		this._clearResizeSettle();
+		this._scheduleResizeSettle();
+		return true;
+	}
+
+	_scheduleResizeSettle() {
 		this._resizeSettleTimer = setTimeout(() => {
+			// The pointer often pauses while dragging a sidebar edge. Wait until it is released.
+			if (this.plugin._pointerDown) { this._scheduleResizeSettle(); return; }
 			this._resizeSettleTimer = null;
 			this._animateResizeLayout(true);
 		}, RESIZE_SETTLE_MS);
-		return true;
 	}
 
 	_clearResizeSettle() {
@@ -1874,6 +1876,11 @@ class KeepBasesViewPlugin extends obsidian.Plugin {
 			}));
 		});
 		this.addSettingTab(new KeepBasesViewSettingTab(this.app, this));
+		this._pointerDown = false;
+		const trackPointer = event => { this._pointerDown = event.buttons !== 0; };
+		for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+			this.registerDomEvent(document, type, trackPointer, { capture: true, passive: true });
+		}
 
 		this.registerHoverLinkSource(HOVER_SOURCE, {
 			display: "Keep Bases View",
