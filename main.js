@@ -266,6 +266,35 @@ function cardColorId(name) {
 	return name.trim().toLowerCase().replace(/\s+/g, "-");
 }
 
+// "#rrggbb" for a typed color code, with or without "#"; null if it is not one.
+function parseHexColor(text) {
+	const match = /^#?([0-9a-f]{6})$/i.exec(text.trim());
+	return match && `#${match[1].toLowerCase()}`;
+}
+
+// h is 0 to 360, s and v are 0 to 1. Grays have no hue, and black has no
+// saturation either; those come from previous.
+function hexToHsv(hex, previous = { h: 0, s: 0 }) {
+	const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+	const v = Math.max(r, g, b), range = v - Math.min(r, g, b);
+	if (!v) return { h: previous.h, s: previous.s, v };
+	if (!range) return { h: previous.h, s: 0, v };
+	let h;
+	if (v === r) h = ((g - b) / range + 6) % 6;
+	else if (v === g) h = (b - r) / range + 2;
+	else h = (r - g) / range + 4;
+	return { h: h * 60, s: range / v, v };
+}
+
+function hsvToHex({ h, s, v }) {
+	const channel = n => {
+		const k = (n + h / 60) % 6;
+		const value = v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
+		return Math.round(value * 255).toString(16).padStart(2, "0");
+	};
+	return `#${channel(5)}${channel(3)}${channel(1)}`;
+}
+
 function applyCardColor(el, color) {
 	el.classList.add("kg-palette-color");
 	el.style.setProperty("--kg-color-light", color.light);
@@ -1911,6 +1940,139 @@ class ConfirmModal extends obsidian.Modal {
 	}
 }
 
+// Picks a color from a saturation/brightness square, three sliders or a color
+// code. All of them show the same color, this.hsv.
+// The choice takes effect right away: onPick runs after each tap, drag, key or valid code.
+class ColorPickerModal extends obsidian.Modal {
+	constructor(app, title, hex, onPick) {
+		super(app);
+		this.title = title;
+		this.picked = hex;
+		this.hsv = hexToHsv(hex);
+		this.onPick = onPick;
+	}
+
+	onOpen() {
+		const { contentEl, hsv } = this;
+		this.modalEl.addClass("kg-color-modal");
+		this.titleEl.setText(this.title);
+
+		this.squareEl = this._addArea(contentEl, "kg-color-square", "Saturation and brightness",
+			() => [hsv.s, 1 - hsv.v],
+			(x, y) => { hsv.s = x; hsv.v = 1 - y; });
+		const slidersEl = contentEl.createDiv({ cls: "kg-color-sliders" });
+		const addSlider = (key, label, max) => {
+			slidersEl.createSpan({ text: label });
+			return this._addArea(slidersEl, `kg-color-slider kg-color-slider-${key}`, label,
+				() => [hsv[key] / max],
+				x => { hsv[key] = x * max; });
+		};
+		this.sliderEls = {
+			h: addSlider("h", "Hue", 360),
+			s: addSlider("s", "Saturation", 1),
+			v: addSlider("v", "Brightness", 1),
+		};
+
+		const codeEl = contentEl.createDiv({ cls: "kg-color-code" });
+		this.previewEl = codeEl.createDiv({ cls: "kg-color-preview" });
+		this.inputEl = codeEl.createEl("input", {
+			type: "text",
+			attr: { "aria-label": "Color code", placeholder: "#RRGGBB", maxlength: "7", spellcheck: "false", autocapitalize: "off", autocomplete: "off" },
+		});
+		this.inputEl.addEventListener("input", () => {
+			const hex = parseHexColor(this.inputEl.value);
+			this.inputEl.classList.toggle("kg-invalid", !hex);
+			if (!hex || hex === this.shown) return;
+			Object.assign(hsv, hexToHsv(hex, hsv));
+			this._show(hex);
+			this._pick(hex);
+		});
+		// An unfinished code goes back to the current color.
+		this.inputEl.addEventListener("blur", () => this._showCode());
+		this.inputEl.addEventListener("keydown", event => {
+			if (event.key === "Enter" && !event.isComposing) this.inputEl.blur();
+		});
+
+		this._show(this.picked);
+		this._showCode();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+
+	// A surface that is tapped, dragged or moved with the arrow keys. Positions
+	// are 0 to 1; a slider has only x.
+	_addArea(parentEl, cls, label, getPosition, setPosition) {
+		const el = parentEl.createDiv({ cls, attr: { tabindex: "0", role: "slider", "aria-label": label, "data-ignore-swipe": "true" } });
+		el.createDiv({ cls: "kg-color-thumb" });
+		const clamp = value => Math.min(1, Math.max(0, value));
+		const move = (x, y) => {
+			setPosition(clamp(x), clamp(y));
+			this._show(hsvToHex(this.hsv));
+			this._showCode();
+		};
+		const moveTo = event => {
+			const rect = el.getBoundingClientRect();
+			move((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+		};
+		let pointer = null;
+		el.addEventListener("pointerdown", event => {
+			if (pointer !== null || event.button !== 0) return;
+			pointer = event.pointerId;
+			el.setPointerCapture(pointer);
+			moveTo(event);
+		});
+		el.addEventListener("pointermove", event => { if (event.pointerId === pointer) moveTo(event); });
+		for (const type of ["pointerup", "pointercancel"]) el.addEventListener(type, event => {
+			if (event.pointerId !== pointer) return;
+			pointer = null;
+			this._pick(this.shown);
+		});
+		el.addEventListener("keydown", event => {
+			const step = { ArrowLeft: [-0.01, 0], ArrowRight: [0.01, 0], ArrowUp: [0, -0.01], ArrowDown: [0, 0.01] }[event.key];
+			if (!step) return;
+			event.preventDefault();
+			const [x, y] = getPosition();
+			if (y === undefined) move(x + step[0] - step[1], 0);
+			else move(x + step[0], y + step[1]);
+			this._pick(this.shown);
+		});
+		return el;
+	}
+
+	_show(hex) {
+		const { h, s, v } = this.hsv;
+		this.shown = hex;
+		const { style } = this.contentEl;
+		style.setProperty("--kg-picker-hue", `hsl(${h}, 100%, 50%)`);
+		style.setProperty("--kg-picker-color", hex);
+		style.setProperty("--kg-picker-h", String(h / 360));
+		style.setProperty("--kg-picker-s", String(s));
+		style.setProperty("--kg-picker-v", String(v));
+		// The ends of the saturation and brightness sliders.
+		style.setProperty("--kg-picker-gray", hsvToHex({ h, s: 0, v }));
+		style.setProperty("--kg-picker-saturated", hsvToHex({ h, s: 1, v }));
+		style.setProperty("--kg-picker-bright", hsvToHex({ h, s, v: 1 }));
+		const percent = value => `${Math.round(value * 100)}%`;
+		this.squareEl.setAttribute("aria-valuetext", `Saturation ${percent(s)}, brightness ${percent(v)}`);
+		this.sliderEls.h.setAttribute("aria-valuetext", `${Math.round(h)}°`);
+		this.sliderEls.s.setAttribute("aria-valuetext", percent(s));
+		this.sliderEls.v.setAttribute("aria-valuetext", percent(v));
+	}
+
+	_showCode() {
+		this.inputEl.value = this.shown;
+		this.inputEl.classList.remove("kg-invalid");
+	}
+
+	_pick(hex) {
+		if (hex === this.picked) return;
+		this.picked = hex;
+		this.onPick(hex);
+	}
+}
+
 class KeepEditModal extends obsidian.Modal {
 	constructor(app, file, plugin) {
 		super(app);
@@ -2061,11 +2223,15 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 		const addPickers = (setting, color, onChange) => {
 			for (const [mode, label] of [["light", "Light"], ["dark", "Dark"]]) {
 				setting.controlEl.createSpan({ cls: "kg-color-mode-label", text: label });
-				setting.addColorPicker(picker => {
-					picker.setValue(color[mode]).onChange(value => {
-						color[mode] = value;
-						return onChange?.();
-					});
+				const name = `${color.label || "New color"} (${label.toLowerCase()})`;
+				const button = setting.controlEl.createEl("button", { cls: "kg-color-button", attr: { "aria-label": name } });
+				button.style.backgroundColor = color[mode];
+				button.addEventListener("click", () => {
+					new ColorPickerModal(this.app, name, color[mode], hex => {
+						color[mode] = hex;
+						button.style.backgroundColor = hex;
+						void onChange?.();
+					}).open();
 				});
 			}
 			return setting;
@@ -2086,25 +2252,19 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 		const added = { label: "", light: "#ffffff", dark: "#333333" };
 		const addSetting = new obsidian.Setting(sectionEl)
 			.setName("Add color")
-			.setDesc("The name is saved in the note's keep_color property.")
+			.setDesc("Leave the name empty for \"Color 1\", \"Color 2\" and so on. It is saved in the note's keep_color property.")
 			.setClass("kg-add-color")
 			.addText(text => text
-				.setPlaceholder("Name")
+				.setPlaceholder("Name (optional)")
 				.onChange(value => { added.label = value.trim(); }));
 		addPickers(addSetting, added)
 			.addButton(button => button
 				.setButtonText("Add")
 				.onClick(async () => {
-					const id = cardColorId(added.label);
-					if (!id) {
-						new obsidian.Notice("Enter a name for the color.");
-						return;
-					}
-					if (id === "default" || colors.some(color => color.id === id)) {
+					if (!this.plugin.addCustomColor(added)) {
 						new obsidian.Notice(`There is already a color named "${added.label}".`);
 						return;
 					}
-					colors.push({ id, ...added });
 					redraw();
 					await save();
 				}));
@@ -2240,6 +2400,25 @@ class KeepBasesViewPlugin extends obsidian.Plugin {
 		const id = String(value);
 		return [this.getCardPalette(), DEFAULT_CARD_COLORS, this.settings.customCardColors ?? [], KEEP_CARD_COLORS]
 			.flat().find(color => color.id === id);
+	}
+
+	// Adds a color to the custom palette; false if its name is taken. Without a
+	// name it becomes "Color 1", "Color 2" and so on. The highest number so far is
+	// remembered, so a new color never shows up on cards of a removed one.
+	addCustomColor({ label, light, dark }) {
+		const { settings } = this;
+		const colors = settings.customCardColors;
+		const isTaken = id => id === "default" || colors.some(color => color.id === id);
+		if (!label) {
+			let number = settings.lastColorNumber ?? 0;
+			do label = `Color ${++number}`; while (isTaken(cardColorId(label)));
+		}
+		const id = cardColorId(label);
+		if (isTaken(id)) return false;
+		colors.push({ id, label, light, dark });
+		const number = /^color-(\d{1,6})$/.exec(id)?.[1];
+		if (number) settings.lastColorNumber = Math.max(settings.lastColorNumber ?? 0, Number(number));
+		return true;
 	}
 
 	_probeImageDimensions(spec) {

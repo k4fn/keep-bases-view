@@ -60,7 +60,7 @@ function harness() {
     performance, console, setTimeout, clearTimeout, queueMicrotask, ResizeObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: fn => frames.push(fn), Image: class {},
   });
-  vm.runInContext(fs.readFileSync('main.js', 'utf8') + '\nglobalThis.API = { KeepGridView, KeepBasesViewPlugin, extractBodyMarkdownInfo, extractBodyMarkdown, lruSet };', context);
+  vm.runInContext(fs.readFileSync('main.js', 'utf8') + '\nglobalThis.API = { KeepGridView, KeepBasesViewPlugin, extractBodyMarkdownInfo, extractBodyMarkdown, lruSet, parseHexColor, hexToHsv, hsvToHex };', context);
   const plugin = Object.assign(new context.API.KeepBasesViewPlugin(), {
     settings: {}, _views: new Set(), _cssGeneration: 0, _cardLayoutCache: new Map(), _previewSourceCache: new Map(),
     _imageDimensionCache: new Map(), _inFlightImageProbes: new Map(), _imageProbeQueue: [], _activeImageProbes: 0, _maxConcurrentImageProbes: 8,
@@ -235,6 +235,42 @@ test('fixed columns fill the width and drop columns in a narrow pane', () => {
   assert.deepEqual(layout(784, 4), { columnCount: 4, cardWidth: 190 });
   assert.deepEqual(layout(300, 5), { columnCount: 3, cardWidth: 94 });
   assert.deepEqual(layout(384, 20), { columnCount: 4, cardWidth: 90 });
+});
+
+test('color codes are validated and survive the picker', () => {
+  const h = harness();
+  const { parseHexColor, hexToHsv, hsvToHex } = h;
+  assert.equal(parseHexColor(' #E9E3D4 '), '#e9e3d4');
+  assert.equal(parseHexColor('e9e3d4'), '#e9e3d4');
+  for (const bad of ['', '#', '#fff', '#12345', '#1234567', '#gggggg', 'red', '##12345']) assert.equal(parseHexColor(bad), null);
+  for (const hex of ['#000000', '#ffffff', '#808080', '#ff0000', '#00ff00', '#0000ff', '#faafa8', '#77172e', '#0c625d', '#d3bfdb', '#010203'])
+    assert.equal(hsvToHex(hexToHsv(hex)), hex);
+  assert.equal(hsvToHex({ h: 360, s: 1, v: 1 }), '#ff0000');
+  // Grays keep the previous hue, black also the saturation.
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(hexToHsv('#ffffff', { h: 200, s: 0.5 })), { h: 200, s: 0, v: 1 });
+  assert.deepEqual(plain(hexToHsv('#000000', { h: 200, s: 0.5 })), { h: 200, s: 0.5, v: 0 });
+});
+
+test('unnamed custom colors get a number that is never reused', () => {
+  const h = harness(), { plugin } = h;
+  plugin.settings = { customCardColors: [] };
+  const add = label => plugin.addCustomColor({ label, light: '#ffffff', dark: '#333333' });
+  const ids = () => plugin.settings.customCardColors.map(color => color.id).join();
+  assert.equal(add(''), true); assert.equal(add(''), true);
+  assert.equal(ids(), 'color-1,color-2');
+  assert.equal(plugin.settings.customCardColors[1].label, 'Color 2');
+  plugin.settings.customCardColors.pop(); add('');
+  assert.equal(ids(), 'color-1,color-3');
+  // A number typed as a name counts too, also after it was removed.
+  assert.equal(add('color 3'), false); assert.equal(add('Default'), false);
+  add('Color 7'); plugin.settings.customCardColors.pop(); add('');
+  assert.equal(ids(), 'color-1,color-3,color-8');
+  add('My lime');
+  assert.equal(plugin.settings.lastColorNumber, 8);
+  // Existing numbers are skipped when none is remembered yet.
+  delete plugin.settings.lastColorNumber; add('');
+  assert.equal(ids(), 'color-1,color-3,color-8,my-lime,color-2');
 });
 
 test('warm restoration needs no file reads or measurement', async () => {
