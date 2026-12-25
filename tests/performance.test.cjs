@@ -246,6 +246,10 @@ test('color codes are validated and survive the picker', () => {
   for (const hex of ['#000000', '#ffffff', '#808080', '#ff0000', '#00ff00', '#0000ff', '#faafa8', '#77172e', '#0c625d', '#d3bfdb', '#010203'])
     assert.equal(hsvToHex(hexToHsv(hex)), hex);
   assert.equal(hsvToHex({ h: 360, s: 1, v: 1 }), '#ff0000');
+  // Grays keep the previous hue, black also the saturation.
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(hexToHsv('#ffffff', { h: 200, s: 0.5 })), { h: 200, s: 0, v: 1 });
+  assert.deepEqual(plain(hexToHsv('#000000', { h: 200, s: 0.5 })), { h: 200, s: 0.5, v: 0 });
 });
 
 test('unnamed custom colors get a number that is never reused', () => {

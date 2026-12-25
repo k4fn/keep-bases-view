@@ -272,17 +272,18 @@ function parseHexColor(text) {
 	return match && `#${match[1].toLowerCase()}`;
 }
 
-// h is 0 to 360, s and v are 0 to 1.
-function hexToHsv(hex) {
+// h is 0 to 360, s and v are 0 to 1. Grays have no hue, and black has no
+// saturation either; those come from previous.
+function hexToHsv(hex, previous = { h: 0, s: 0 }) {
 	const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
 	const v = Math.max(r, g, b), range = v - Math.min(r, g, b);
-	let h = 0;
-	if (range) {
-		if (v === r) h = ((g - b) / range + 6) % 6;
-		else if (v === g) h = (b - r) / range + 2;
-		else h = (r - g) / range + 4;
-	}
-	return { h: h * 60, s: v ? range / v : 0, v };
+	if (!v) return { h: previous.h, s: previous.s, v };
+	if (!range) return { h: previous.h, s: 0, v };
+	let h;
+	if (v === r) h = ((g - b) / range + 6) % 6;
+	else if (v === g) h = (b - r) / range + 2;
+	else h = (r - g) / range + 4;
+	return { h: h * 60, s: range / v, v };
 }
 
 function hsvToHex({ h, s, v }) {
@@ -1939,7 +1940,8 @@ class ConfirmModal extends obsidian.Modal {
 	}
 }
 
-// Picks a color from a saturation/brightness square, a hue bar or a color code.
+// Picks a color from a saturation/brightness square, three sliders or a color
+// code. All of them show the same color, this.hsv.
 // The choice takes effect right away: onPick runs after each tap, drag, key or valid code.
 class ColorPickerModal extends obsidian.Modal {
 	constructor(app, title, hex, onPick) {
@@ -1955,12 +1957,21 @@ class ColorPickerModal extends obsidian.Modal {
 		this.modalEl.addClass("kg-color-modal");
 		this.titleEl.setText(this.title);
 
-		this.squareEl = this._addArea("kg-color-square", "Saturation and brightness",
+		this.squareEl = this._addArea(contentEl, "kg-color-square", "Saturation and brightness",
 			() => [hsv.s, 1 - hsv.v],
 			(x, y) => { hsv.s = x; hsv.v = 1 - y; });
-		this.hueEl = this._addArea("kg-color-hue", "Hue",
-			() => [hsv.h / 360, 0],
-			x => { hsv.h = x * 360; });
+		const slidersEl = contentEl.createDiv({ cls: "kg-color-sliders" });
+		const addSlider = (key, label, max) => {
+			slidersEl.createSpan({ text: label });
+			return this._addArea(slidersEl, `kg-color-slider kg-color-slider-${key}`, label,
+				() => [hsv[key] / max],
+				x => { hsv[key] = x * max; });
+		};
+		this.sliderEls = {
+			h: addSlider("h", "Hue", 360),
+			s: addSlider("s", "Saturation", 1),
+			v: addSlider("v", "Brightness", 1),
+		};
 
 		const codeEl = contentEl.createDiv({ cls: "kg-color-code" });
 		this.previewEl = codeEl.createDiv({ cls: "kg-color-preview" });
@@ -1971,8 +1982,8 @@ class ColorPickerModal extends obsidian.Modal {
 		this.inputEl.addEventListener("input", () => {
 			const hex = parseHexColor(this.inputEl.value);
 			this.inputEl.classList.toggle("kg-invalid", !hex);
-			if (!hex) return;
-			Object.assign(hsv, hexToHsv(hex));
+			if (!hex || hex === this.shown) return;
+			Object.assign(hsv, hexToHsv(hex, hsv));
 			this._show(hex);
 			this._pick(hex);
 		});
@@ -1990,9 +2001,10 @@ class ColorPickerModal extends obsidian.Modal {
 		this.contentEl.empty();
 	}
 
-	// A surface that is tapped, dragged or moved with the arrow keys. Positions are 0 to 1.
-	_addArea(cls, label, getPosition, setPosition) {
-		const el = this.contentEl.createDiv({ cls, attr: { tabindex: "0", role: "slider", "aria-label": label, "data-ignore-swipe": "true" } });
+	// A surface that is tapped, dragged or moved with the arrow keys. Positions
+	// are 0 to 1; a slider has only x.
+	_addArea(parentEl, cls, label, getPosition, setPosition) {
+		const el = parentEl.createDiv({ cls, attr: { tabindex: "0", role: "slider", "aria-label": label, "data-ignore-swipe": "true" } });
 		el.createDiv({ cls: "kg-color-thumb" });
 		const clamp = value => Math.min(1, Math.max(0, value));
 		const move = (x, y) => {
@@ -2022,7 +2034,8 @@ class ColorPickerModal extends obsidian.Modal {
 			if (!step) return;
 			event.preventDefault();
 			const [x, y] = getPosition();
-			move(x + step[0], y + step[1]);
+			if (y === undefined) move(x + step[0] - step[1], 0);
+			else move(x + step[0], y + step[1]);
 			this._pick(this.shown);
 		});
 		return el;
@@ -2037,8 +2050,15 @@ class ColorPickerModal extends obsidian.Modal {
 		style.setProperty("--kg-picker-h", String(h / 360));
 		style.setProperty("--kg-picker-s", String(s));
 		style.setProperty("--kg-picker-v", String(v));
-		this.squareEl.setAttribute("aria-valuetext", `Saturation ${Math.round(s * 100)}%, brightness ${Math.round(v * 100)}%`);
-		this.hueEl.setAttribute("aria-valuetext", `${Math.round(h)}°`);
+		// The ends of the saturation and brightness sliders.
+		style.setProperty("--kg-picker-gray", hsvToHex({ h, s: 0, v }));
+		style.setProperty("--kg-picker-saturated", hsvToHex({ h, s: 1, v }));
+		style.setProperty("--kg-picker-bright", hsvToHex({ h, s, v: 1 }));
+		const percent = value => `${Math.round(value * 100)}%`;
+		this.squareEl.setAttribute("aria-valuetext", `Saturation ${percent(s)}, brightness ${percent(v)}`);
+		this.sliderEls.h.setAttribute("aria-valuetext", `${Math.round(h)}°`);
+		this.sliderEls.s.setAttribute("aria-valuetext", percent(s));
+		this.sliderEls.v.setAttribute("aria-valuetext", percent(v));
 	}
 
 	_showCode() {
