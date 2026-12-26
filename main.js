@@ -176,6 +176,15 @@ function keepChecklistBody(body, mode) {
 	return out.join("\n");
 }
 
+// Obsidian does not show %%comments%% and <!-- comments -->. Code is matched
+// first, so that what looks like a comment inside it stays.
+const COMMENT_OR_CODE = /^[ \t]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:\n[ \t]*\1[`~]*[ \t]*(?=\n|(?![\s\S]))|(?![\s\S]))|(?![\s\S]))|(`+)[^\n]*?[^`\n]\2(?!`)|%%[\s\S]*?%%|<!--[\s\S]*?-->/gm;
+
+function removeComments(body) {
+	if (!body.includes("%%") && !body.includes("<!--")) return body;
+	return body.replace(COMMENT_OR_CODE, match => match.startsWith("%%") || match.startsWith("<!--") ? "" : match);
+}
+
 function extractBodyMarkdownInfo(content, maxLines = 25, maxChars = 1000, checklistMode = "") {
 	let body = content;
 	if (body.startsWith("---")) {
@@ -183,6 +192,7 @@ function extractBodyMarkdownInfo(content, maxLines = 25, maxChars = 1000, checkl
 		if (end !== -1) body = body.slice(end + 4);
 		if (end !== -1) { let first = 0; while (first < body.length && /\s/.test(body[first])) first++; body = body.slice(first); }
 	}
+	body = removeComments(body);
 	if (checklistMode && HAS_CHECKED_ITEM.test(body)) body = keepChecklistBody(body, checklistMode);
 	let pos = 0, lines = 1;
 	const limit = Math.min(body.length, maxChars);
@@ -214,6 +224,26 @@ function valueToString(value) {
 	return value.toString?.().trim?.() ?? "";
 }
 
+// Property values contain links as [[target|label]]; cards show only their text.
+function valueToDisplayText(value) {
+	return valueToString(value).replace(WIKI_LINK, wikiLinkText);
+}
+
+const WIKI_LINK = /\[\[([^\]|]+)(?:\|([^\]]+))?]]/g;
+
+// The text Obsidian shows for a link: its label, or "Note > Heading".
+function wikiLinkText(_, target, label) {
+	return label || target.replace(/^#\^?/, "").replace(/#\^?/g, " > ");
+}
+
+function decodeLinkPath(path) {
+	try {
+		return decodeURIComponent(path);
+	} catch (_) {
+		return path;
+	}
+}
+
 function resolveImageFile(raw, filePath, app) {
 	if (!raw || /^https?:\/\//i.test(raw)) return null;
 
@@ -224,12 +254,13 @@ function resolveImageFile(raw, filePath, app) {
 		linkText = linkText.split(/\s+/).find(part => /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(part)) ?? linkText;
 	}
 
-	let imgFile = app.metadataCache.getFirstLinkpathDest(linkText, filePath);
-	if (!imgFile) {
-		const direct = app.vault.getAbstractFileByPath(obsidian.normalizePath(linkText));
-		if (direct instanceof obsidian.TFile) imgFile = direct;
+	// Markdown links are usually URL-encoded: "Pasted%20image.png".
+	for (const path of new Set([linkText, decodeLinkPath(linkText)])) {
+		const file = app.metadataCache.getFirstLinkpathDest(path, filePath)
+			?? app.vault.getAbstractFileByPath(obsidian.normalizePath(path));
+		if (file instanceof obsidian.TFile) return file;
 	}
-	return imgFile instanceof obsidian.TFile ? imgFile : null;
+	return null;
 }
 
 function resolveImageSrc(raw, filePath, app) {
@@ -397,7 +428,7 @@ class KeepGridView extends obsidian.BasesView {
 				this._scrolling = false;
 				this._scrollEl.removeClass("kg-scrolling");
 				this._scheduleIdleMeasure();
-				const card = document.elementFromPoint(this._lastClientX ?? -1, this._lastClientY ?? -1)?.closest?.(".kg-card");
+				const card = this._scrollEl.ownerDocument.elementFromPoint(this._lastClientX ?? -1, this._lastClientY ?? -1)?.closest?.(".kg-card");
 				if (card && this._contentEl.contains(card)) card._kgEnsureButtons?.();
 			}, 120);
 			if (this._previewScrollTicking) return;
@@ -488,6 +519,7 @@ class KeepGridView extends obsidian.BasesView {
 
 	loadConfig() {
 		const cfg = this.config;
+		this._groups = this._readGroups();
 		this._imagePropertyId = cfg?.getAsPropertyId("imageProperty") ?? null;
 		this._cardTitlePropertyId = cfg?.getAsPropertyId("cardTitleProperty") ?? null;
 		this._cardWidthPc = Math.max(150, Math.min(500, Number(cfg?.get("cardWidthPc") ?? 240)));
@@ -500,6 +532,18 @@ class KeepGridView extends obsidian.BasesView {
 		this._previewImages = cfg?.get("previewImages") !== false;
 		this._cardMaxHeight = Number(cfg?.get("cardMaxHeight") ?? 320);
 		this._basePreviewHeight = Number(cfg?.get("basePreviewHeight") ?? 150);
+	}
+
+	// The groups set with "Group" in the toolbar, or null.
+	_readGroups() {
+		const groups = this.data?.groupedData ?? [];
+		if (groups.length === 0 || (groups.length === 1 && !groups[0].hasKey())) return null;
+		const property = this.config?.groupBy?.property;
+		const prefix = property ? `${this._propDisplayName(property)}: ` : "";
+		return groups.map(group => ({
+			label: `${prefix}${(group.hasKey() && valueToDisplayText(group.key)) || "None"}`,
+			entries: group.entries,
+		}));
 	}
 
 	static getViewOptions() {
@@ -652,7 +696,7 @@ class KeepGridView extends obsidian.BasesView {
 
 	render() {
 		this.loadConfig();
-		const entries = this.data?.data ?? [];
+		const entries = this._groups?.flatMap(group => group.entries) ?? this.data?.data ?? [];
 
 		for (const entry of entries) entry._cachedSignature = this._entrySignature(entry);
 		const configSignature = this._getConfigSignature();
@@ -715,6 +759,14 @@ class KeepGridView extends obsidian.BasesView {
 		const { pinned, normal } = this._splitEntries(entries);
 		const sections = [];
 		if (pinned.length > 0) sections.push({ label: "Pinned", entries: pinned });
+		if (this._groups) {
+			const unpinned = new Set(normal);
+			for (const group of this._groups) {
+				const groupEntries = group.entries.filter(entry => unpinned.has(entry));
+				if (groupEntries.length > 0) sections.push({ label: group.label, entries: groupEntries });
+			}
+			return sections;
+		}
 		if (normal.length > 0) sections.push({ label: pinned.length > 0 ? "Others" : null, entries: normal });
 		return sections;
 	}
@@ -777,7 +829,7 @@ class KeepGridView extends obsidian.BasesView {
 		this._layoutEpoch++;
 		const scrollTop = this._scrollEl.scrollTop;
 
-		const labels = list => list.map(section => section.label).join();
+		const labels = list => JSON.stringify(list.map(section => section.label));
 		if (labels(v.sections) !== labels(sections)) {
 			for (const card of [...v.mounted.values()]) this._unmountVirtualCard(card);
 			this._contentEl.empty();
@@ -1061,14 +1113,15 @@ class KeepGridView extends obsidian.BasesView {
 			const v = this._virtual;
 			// The end of a scroll and the end of a batch schedule this again.
 			if (!v || v.width <= 1 || this._scrolling || this._batchRun || v.idleBlocked) return;
-			const section = v.sections.find(section => section.measuredPrefixEnd + 1 < section.items.length);
-			if (!section) return;
-			let lastMounted = -1;
-			for (const card of v.mounted.values()) {
-				const item = card._kgVirtualItem;
-				if (section.items[item.index] === item) lastMounted = Math.max(lastMounted, item.index);
+			if (!v.sections.some(section => section.measuredPrefixEnd + 1 < section.items.length)) return;
+			let measuredAhead = 0;
+			for (const section of v.sections) {
+				const lastMounted = section.items.findLastIndex(item => item.mountedEl);
+				if (lastMounted >= 0) measuredAhead = 0;
+				measuredAhead += section.measuredPrefixEnd - lastMounted;
+				if (section.measuredPrefixEnd + 1 < section.items.length) break;
 			}
-			if (section.measuredPrefixEnd - lastMounted >= IDLE_MEASURE_AHEAD) return;
+			if (measuredAhead >= IDLE_MEASURE_AHEAD) return;
 			void this._processMeasureQueue(BACKGROUND_MEASURE_BATCH, true);
 		};
 		if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 1000 });
@@ -1085,9 +1138,14 @@ class KeepGridView extends obsidian.BasesView {
 		let cards = null;
 		const started = performance.now();
 		try {
-			const section = v.sections.find(section => section.measuredPrefixEnd + 1 < section.items.length);
-			if (!section) return;
-			const items = section.items.slice(section.measuredPrefixEnd + 1, section.measuredPrefixEnd + 1 + batchSize);
+			// Groups can be small, so a batch may span several sections.
+			const items = [];
+			for (const section of v.sections) {
+				const start = section.measuredPrefixEnd + 1;
+				items.push(...section.items.slice(start, start + batchSize - items.length));
+				if (items.length >= batchSize) break;
+			}
+			if (items.length === 0) return;
 			cards = await this._measureItems(items, valid, idle);
 			if (!cards) return;
 			items.forEach((item, i) => { item.preparedEl = cards[i]; });
@@ -1424,12 +1482,13 @@ class KeepGridView extends obsidian.BasesView {
 			...(this.data?.properties ?? []),
 		];
 
-		config.push(this.plugin._cssGeneration, this._checklistMode());
+		config.push(this.plugin._cssGeneration, this._checklistMode(), (this.data?.properties ?? []).map(id => this._propDisplayName(id)));
 		return JSON.stringify(config);
 	}
 
 	_getRenderSignature(entries, configSignature = this._getConfigSignature()) {
-		return [configSignature, ...entries.map(entry => entry._cachedSignature ?? this._entrySignature(entry))].join("\u001e");
+		const groups = JSON.stringify(this._groups?.map(group => [group.label, group.entries.length]) ?? null);
+		return [configSignature, groups, ...entries.map(entry => entry._cachedSignature ?? this._entrySignature(entry))].join("\u001e");
 	}
 
 	_getScrollKey(entries) {
@@ -1486,18 +1545,28 @@ class KeepGridView extends obsidian.BasesView {
 			obsidian.setIcon(pinEl, "pin");
 		}
 
-		if (this._imagePropertyId) this._renderCover(cardEl, entry, file.path);
+		// An unexpected value costs only its part of the card, not the whole view.
+		const renderPart = render => {
+			try {
+				return render();
+			} catch (err) {
+				console.error(`[KeepBasesView] Failed to render part of the card for "${file.path}":`, err);
+				return null;
+			}
+		};
+
+		if (this._imagePropertyId) renderPart(() => this._renderCover(cardEl, entry, file.path));
 
 		const titleEl = cardEl.createDiv({ cls: "kg-card-title" });
-		this._renderTitle(titleEl, entry);
-		this._renderProperties(cardEl, entry);
+		renderPart(() => this._renderTitle(titleEl, entry));
+		renderPart(() => this._renderProperties(cardEl, entry));
 
 		const bodyEl = cardEl.createDiv({ cls: "kg-card-body markdown-rendered" });
 		bodyEl.style.display = "none";
 		cardEl._keepEntry = entry;
 		cardEl._keepBodyEl = bodyEl;
 
-		const hasTags = this._showTags && this._renderTags(cardEl, fm, cache?.tags);
+		const hasTags = this._showTags && renderPart(() => this._renderTags(cardEl, fm, cache?.tags));
 		if (!hasTags) cardEl.addClass("kg-no-tags");
 
 		this._attachCardActions(cardEl, entry, fm, isPinned);
@@ -1516,19 +1585,31 @@ class KeepGridView extends obsidian.BasesView {
 
 	_attachCardActions(cardEl, entry, fm, isPinned) {
 		const file = entry.file;
+		// Fails on notes whose properties are not valid YAML.
+		const updateFrontmatter = async update => {
+			try {
+				await this.app.fileManager.processFrontMatter(file, update);
+			} catch (err) {
+				console.error("[KeepBasesView] Failed to update properties:", err);
+				new obsidian.Notice(`Could not change "${file.basename}". Check that its properties are valid.`);
+			}
+		};
+
 		const handlePin = async () => {
 			if (file.extension !== "md") {
 				new obsidian.Notice("Pinning is only supported for Markdown (.md) files.");
 				return;
 			}
-			await this.app.fileManager.processFrontMatter(file, frontmatter => {
+			await updateFrontmatter(frontmatter => {
 				frontmatter.keep_pinned = !isPinned;
 			});
 		};
 
 		const handleColorChange = event => {
 			event?.stopPropagation?.();
-			document.querySelectorAll(".kg-color-palette").forEach(el => el.remove());
+			// The view can be in a separate window with a document of its own.
+			const doc = this._scrollEl.ownerDocument, win = doc.defaultView;
+			doc.querySelectorAll(".kg-color-palette").forEach(el => el.remove());
 
 			if (file.extension !== "md") {
 				new obsidian.Notice("Color change is only supported for Markdown (.md) files.");
@@ -1538,7 +1619,7 @@ class KeepGridView extends obsidian.BasesView {
 			const currentColor = String(fm?.keep_color ?? "default");
 			const colors = [{ id: "default", label: "Default" }, ...this.plugin.getCardPalette()];
 
-			const palette = document.createElement("div");
+			const palette = doc.createElement("div");
 			palette.className = "kg-color-palette";
 			for (const color of colors) {
 				const btn = palette.createEl("button", { cls: "kg-color-swatch" });
@@ -1559,7 +1640,7 @@ class KeepGridView extends obsidian.BasesView {
 				btn.addEventListener("click", async ev => {
 					ev.stopPropagation();
 					palette.remove();
-					await this.app.fileManager.processFrontMatter(file, nextFm => {
+					await updateFrontmatter(nextFm => {
 						if (color.id === "default") delete nextFm.keep_color;
 						else nextFm.keep_color = color.id;
 					});
@@ -1568,15 +1649,15 @@ class KeepGridView extends obsidian.BasesView {
 
 			const rect = event?.target?.closest?.(".kg-action-btn, .kg-pin-btn")?.getBoundingClientRect?.()
 				?? { bottom: event?.clientY ?? 0, left: event?.clientX ?? 0, top: event?.clientY ?? 0 };
-			document.body.appendChild(palette);
+			doc.body.appendChild(palette);
 			const pw = palette.offsetWidth;
 			const ph = palette.offsetHeight;
 			let top = rect.bottom + 6;
 			let left = rect.left;
 			const margin = obsidian.Platform.isMobile ? 12 : 8;
-			if (left + pw > window.innerWidth - margin) left = window.innerWidth - pw - margin;
+			if (left + pw > win.innerWidth - margin) left = win.innerWidth - pw - margin;
 			if (left < margin) left = margin;
-			if (top + ph > window.innerHeight - margin) top = (rect.top || rect.bottom) - ph - 6;
+			if (top + ph > win.innerHeight - margin) top = (rect.top || rect.bottom) - ph - 6;
 			if (top < margin) top = margin;
 			palette.style.top = `${top}px`;
 			palette.style.left = `${left}px`;
@@ -1584,10 +1665,10 @@ class KeepGridView extends obsidian.BasesView {
 			const close = ev => {
 				if (!palette.contains(ev.target)) {
 					palette.remove();
-					document.removeEventListener("click", close, true);
+					doc.removeEventListener("click", close, true);
 				}
 			};
-			setTimeout(() => document.addEventListener("click", close, true), 0);
+			setTimeout(() => doc.addEventListener("click", close, true), 0);
 		};
 
 		const handleDelete = async () => {
@@ -1628,7 +1709,6 @@ class KeepGridView extends obsidian.BasesView {
 				item.setTitle("Open in new tab")
 					.setIcon("file-plus")
 					.onClick(() => {
-						this._saveScrollPosition(null, true);
 						const leaf = this.app.workspace.getLeaf("tab");
 						void leaf.openFile(file);
 					});
@@ -1653,22 +1733,25 @@ class KeepGridView extends obsidian.BasesView {
 		};
 
 		cardEl._kgHandlers.click = event => {
-			if (event.target instanceof Element && (event.target.closest("a") || event.target.closest(".kg-action-btn") || event.target.closest(".kg-pin-btn"))) return;
+			// Separate windows have their own Element class, so instanceof does not work there.
+			if (event.target.closest?.("a, .kg-action-btn, .kg-pin-btn")) return;
 			if (!this.app?.workspace) return;
 
 			const newLeaf = obsidian.Keymap.isModEvent(event);
 			if (!newLeaf && this.plugin?.settings?.openInPopup !== false) {
 				new KeepEditModal(this.app, file, this.plugin).open();
 			} else {
-				this._saveScrollPosition(null, true);
 				const leaf = this.app.workspace.getLeaf(newLeaf);
+				// Only for coming back to this view. When the note opens in another tab,
+				// this view stays, and its next update would jump to the saved position.
+				if (leaf.containerEl?.contains(this._scrollEl)) this._saveScrollPosition(null, true);
 				void leaf.openFile(file);
 			}
 		};
 
 		cardEl._kgHandlers.mouseover = event => {
-			if (event.relatedTarget instanceof Element && cardEl.contains(event.relatedTarget)) return;
-			if (event.target instanceof Element && event.target.closest("a")) return;
+			if (event.relatedTarget && cardEl.contains(event.relatedTarget)) return;
+			if (event.target.closest?.("a")) return;
 			this.app?.workspace.trigger("hover-link", {
 				event,
 				source: HOVER_SOURCE,
@@ -1759,10 +1842,11 @@ class KeepGridView extends obsidian.BasesView {
 	}
 
 	_parsePreviewBlocks(markdown, entry) {
-		const lines = markdown.split("\n").map(line => line.trimEnd()).filter(line => line.trim());
+		const lines = markdown.split("\n").map(line => line.trimEnd());
 		const blocks = [];
 		for (let i = 0; i < lines.length; i++) {
-			const line = lines[i];
+			let line = lines[i];
+			if (!line.trim()) continue;
 			if (line[0] === KEEP_ROW) {
 				// A row of a checklist's Completed section; cut-off rows are dropped.
 				const kind = line[1], rest = line.slice(2);
@@ -1778,15 +1862,20 @@ class KeepGridView extends obsidian.BasesView {
 			if (table) { blocks.push({ type: "table", value: table, count: table.rows.length + 1 }); i = table.endIndex; continue; }
 			const callout = this._readCallout(lines, i);
 			if (callout) { blocks.push({ type: "callout", value: callout, count: callout.lines.length + 1 }); i = callout.endIndex; continue; }
-			const image = this._readPreviewImage(line, { _keepEntry: entry });
-			if (image) { blocks.push({ type: "image", value: image, text: line.trim(), count: 1 }); continue; }
-			const task = line.match(/^(\s*)[-*]\s+\[([ xX])]\s*(.*)$/);
+			for (let image; (image = this._readPreviewImage(line, { _keepEntry: entry }));) {
+				blocks.push({ type: "image", value: image.spec, text: image.text, count: 1 });
+				line = line.slice(image.text.length).trimStart();
+			}
+			if (!line || LIST_RULE.test(line)) continue;
+			// Like Obsidian, any mark other than a space counts as checked.
+			const task = line.match(/^(\s*)(?:[-*+]|\d{1,9}[.)])\s+\[(.)](?:\s+(.*))?$/);
 			const heading = line.match(/^#{1,6}\s+(.*)$/);
-			const bullet = line.match(/^(\s*)[-*]\s+(.*)$/);
-			const text = this._cleanPreviewText(task ? task[3] : heading ? heading[1] : bullet ? bullet[2] : line);
+			const bullet = line.match(/^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/);
+			const text = this._cleanPreviewText(task ? task[3] ?? "" : heading ? heading[1] : bullet ? bullet[3] : line);
 			if (!text && !task) continue;
 			blocks.push({ type: task ? "task" : heading ? "heading" : bullet ? "bullet" : "line", text,
-				indent: task?.[1] ?? bullet?.[1], checked: task?.[2]?.toLowerCase() === "x", count: 1 });
+				indent: task?.[1] ?? bullet?.[1], checked: Boolean(task) && task[2] !== " ",
+				marker: /^\d/.test(bullet?.[2] ?? "") ? bullet[2] : "-", count: 1 });
 		}
 		return blocks;
 	}
@@ -1813,7 +1902,7 @@ class KeepGridView extends obsidian.BasesView {
 				if (block.text) row.createSpan({ text: block.text });
 			} else if (block.type === "bullet") {
 				const row = bodyEl.createDiv({ cls: block.row ? `kg-lite-bullet kg-lite-${block.row}` : "kg-lite-bullet" }); this._applyPreviewIndent(row, block.indent);
-				row.createSpan({ cls: "kg-lite-bullet-dot", text: "-" }); row.createSpan({ text: block.text });
+				row.createSpan({ cls: "kg-lite-bullet-dot", text: block.marker ?? "-" }); row.createSpan({ text: block.text });
 			} else bodyEl.createDiv({ cls: `kg-lite-${block.type}`, text: block.text });
 			renderedLines += Math.min(block.count, remaining);
 		}
@@ -1885,19 +1974,27 @@ class KeepGridView extends obsidian.BasesView {
 	}
 
 	_readCodeBlock(lines, startIndex) {
-		const first = lines[startIndex];
-		const fence = first.match(/^```(.*)$/);
+		// The info string of a backtick fence has no backticks; ```code``` is inline code.
+		const fence = lines[startIndex].match(/^(\s*)(?:(`{3,})([^`]*)|(~{3,})(.*))$/);
 		if (!fence) return null;
 
+		const marker = fence[2] ?? fence[4];
+		const isEnd = line => {
+			const text = line.trim();
+			return text.length >= marker.length && text === marker[0].repeat(text.length);
+		};
 		const codeLines = [];
 		let index = startIndex + 1;
-		while (index < lines.length && !/^```/.test(lines[index])) {
-			codeLines.push(lines[index]);
+		while (index < lines.length && !isEnd(lines[index])) {
+			// Code in a list item is indented as far as its fence.
+			let line = lines[index];
+			for (let i = 0; i < fence[1].length && /^\s/.test(line); i++) line = line.slice(1);
+			codeLines.push(line);
 			index++;
 		}
 
 		return {
-			language: fence[1]?.trim() ?? "",
+			language: (fence[3] ?? fence[5]).trim(),
 			lines: codeLines,
 			endIndex: Math.min(index, lines.length - 1),
 		};
@@ -1942,12 +2039,13 @@ class KeepGridView extends obsidian.BasesView {
 
 	_readPreviewImage(line, cardEl) {
 		const wiki = line.match(/^!\[\[([^\]]+)]]/);
-		const markdown = line.match(/^!\[[^\]]*]\(([^)]+)\)/);
-		const raw = wiki ? wiki[1].split("|", 1)[0].split("#", 1)[0].trim() : markdown?.[1];
+		// ![alt](path), ![alt](<path with spaces>) or ![alt](path "title")
+		const markdown = line.match(/^!\[[^\]]*]\(\s*(?:<([^>]+)>|((?:[^()]|\([^()]*\))+?))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/);
+		const raw = wiki ? wiki[1].split("|", 1)[0].split("#", 1)[0].trim() : markdown?.[1] ?? markdown?.[2];
 		if (!raw) return null;
 
 		const filePath = cardEl?._keepEntry?.file?.path ?? "";
-		return this._imageSpec(raw, filePath);
+		return { spec: this._imageSpec(raw, filePath), text: (wiki ?? markdown)[0] };
 	}
 
 	_renderPreviewImage(bodyEl, image) {
@@ -1996,12 +2094,25 @@ class KeepGridView extends obsidian.BasesView {
 	}
 
 	_cleanPreviewText(text) {
-		return text
-			.replace(/!\[\[([^\]]+)]]/g, "$1")
-			.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?]]/g, (_, target, label) => label || target)
-			.replace(/!?\[([^\]]*)]\([^)]+\)/g, "$1")
-			.replace(/[`*_~>#]/g, "")
-			.trim();
+		// Inline code and escaped characters are set aside, so that they stay as they are.
+		const kept = [];
+		const keep = value => `\uE000${kept.push(value) - 1}\uE001`;
+		let result = text
+			.replace(/(`+)(.*?[^`])\1(?!`)/g, (_, ticks, code) => keep(code.trim()))
+			.replace(/\\([!-/:-@[-`{-~])/g, (_, char) => keep(char))
+			.replace(/^\s*(?:>\s?)+/, "")
+			.replace(/!\[\[([^\]|]+)[^\]]*]]/g, "$1")
+			.replace(WIKI_LINK, wikiLinkText)
+			.replace(/!?\[([^\]]*)]\((?:[^()]|\([^()]*\))+\)/g, "$1");
+		// Only pairs of marks are formatting: snake_case, C# and 5 > 3 are text.
+		for (let previous; previous !== result;) {
+			previous = result;
+			result = result
+				.replace(/(\*{1,3})(?=[^\s*])(.*?[^\s*])\1/g, "$2")
+				.replace(/(^|[^\p{L}\p{N}_])(_{1,3})(?=[^\s_])(.*?[^\s_])\2(?![\p{L}\p{N}_])/gu, "$1$3")
+				.replace(/(~~|==)(?=\S)(.*?\S)\1/g, "$2");
+		}
+		return result.replace(/\uE000(\d+)\uE001/g, (_, index) => kept[index]).trim();
 	}
 
 	_renderCover(cardEl, entry, filePath) {
@@ -2030,8 +2141,7 @@ class KeepGridView extends obsidian.BasesView {
 	_renderTitle(titleEl, entry) {
 		let rendered = false;
 		if (this._cardTitlePropertyId) {
-			const value = entry.getValue(this._cardTitlePropertyId);
-			const str = valueToString(value);
+			const str = valueToDisplayText(entry.getValue(this._cardTitlePropertyId));
 			if (str) {
 				titleEl.textContent = str;
 				rendered = true;
@@ -2054,19 +2164,17 @@ class KeepGridView extends obsidian.BasesView {
 			if (propId === this._cardTitlePropertyId) continue;
 			if (propId === "file.name" || propId === "file.basename" || propId === "file.fullname") continue;
 
-			const value = entry.getValue(propId);
-			const str = valueToString(value);
-			if (!str || str === "null") continue;
-			shown.push({ propId, value });
+			const text = valueToDisplayText(entry.getValue(propId));
+			if (!text || text === "null") continue;
+			shown.push({ propId, text });
 		}
 
 		if (shown.length === 0) return;
 		const propsEl = cardEl.createDiv({ cls: "kg-card-props" });
-		for (const { propId, value } of shown) {
+		for (const { propId, text } of shown) {
 			const rowEl = propsEl.createDiv({ cls: "kg-prop" });
 			rowEl.createSpan({ cls: "kg-prop-label", text: this._propDisplayName(propId) });
-			const valEl = rowEl.createSpan({ cls: "kg-prop-value" });
-			valEl.textContent = value.toString();
+			rowEl.createSpan({ cls: "kg-prop-value", text });
 		}
 	}
 
@@ -2074,10 +2182,13 @@ class KeepGridView extends obsidian.BasesView {
 		const seen = new Set();
 		const tags = [];
 		const fmRaw = fm?.tags ?? fm?.tag ?? [];
-		const fmList = Array.isArray(fmRaw) ? fmRaw : typeof fmRaw === "string" ? [fmRaw] : [];
+		const fmList = typeof fmRaw === "string" ? fmRaw.split(/[,\s]+/) : [fmRaw].flat();
 
 		for (const raw of fmList) {
-			const tag = raw.startsWith("#") ? raw : `#${raw}`;
+			// "tags:" lists can have empty items, and YAML reads 2024 as a number.
+			const name = typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
+			if (!name) continue;
+			const tag = name.startsWith("#") ? name : `#${name}`;
 			if (!seen.has(tag)) {
 				seen.add(tag);
 				tags.push(tag);
@@ -2099,6 +2210,8 @@ class KeepGridView extends obsidian.BasesView {
 
 	_propDisplayName(propId) {
 		try {
+			const displayName = this.config?.getDisplayName?.(propId);
+			if (displayName) return displayName;
 			const parsed = obsidian.parsePropertyId(propId);
 			if (parsed?.name) return parsed.name;
 		} catch (_) {}
@@ -2283,9 +2396,8 @@ class KeepEditModal extends obsidian.Modal {
 		contentEl.empty();
 
 		try {
-			const activeLeaf = this.app.workspace.getLeaf(false);
-			const WorkspaceLeaf = activeLeaf.constructor;
-			this.leaf = new WorkspaceLeaf(this.app);
+			// Not from getLeaf(): that opens an empty tab when the current tab is pinned.
+			this.leaf = new obsidian.WorkspaceLeaf(this.app);
 			contentEl.appendChild(this.leaf.containerEl);
 			await this.leaf.openFile(this.file);
 		} catch (err) {

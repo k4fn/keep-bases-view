@@ -742,3 +742,144 @@ test('embedded .base views are unloaded with their card', async () => {
   view._teardown();
   assert.equal(loaded.size, 0);
 });
+
+test('unusual tags and failing properties never hide the cards', async () => {
+  const { h, view, cards, update } = liveView(5);
+  const tags = [[null, 2024, ' x ', { a: 1 }], 'one, two', 7, null];
+  tags.forEach((value, i) => h.metadata.set(`note${i}.md`, { frontmatter: { tags: value } }));
+  view._renderProperties = (cardEl, entry) => { if (entry.file.path === 'note4.md') throw Error('unexpected value'); };
+  h.context.console = { ...console, error() {} };
+  await update();
+  const shown = path => [...cards().get(path).querySelectorAll('.kg-tag')].map(el => el.textContent);
+  assert.equal(cards().size, 5);
+  assert.deepEqual(shown('note0.md'), ['#2024', '#x']);
+  assert.deepEqual(shown('note1.md'), ['#one', '#two']);
+  assert.deepEqual(shown('note2.md'), ['#7']);
+  assert.deepEqual(shown('note3.md'), []);
+  assert.equal(cards().get('note4.md')._keepBodyEl.textContent, 'body');
+});
+
+test('the scroll position is saved only when the note replaces the view', async () => {
+  const { h, view, cards, update } = liveView(3);
+  await update();
+  const leaf = { containerEl: h.window.document.createElement('div'), openFile() {} };
+  view.app.workspace.getLeaf = () => leaf;
+  h.plugin.settings.openInPopup = false;
+  const click = () => cards().get('note1.md').dispatchEvent(new h.window.MouseEvent('click', { bubbles: true }));
+  click();
+  assert.equal(h.plugin._scrollPositions.size, 0);
+  leaf.containerEl = h.window.document.body;
+  click();
+  assert.equal(h.plugin._scrollPositions.size, 1);
+});
+
+test('body images: encoded paths, angle brackets, titles and text on the same line', () => {
+  const h = harness(), [entry] = h.entries(1);
+  for (const path of ['img/my pic (1).png', '100%25.png']) h.files.set(path, Object.assign(new h.obsidian.TFile(path)));
+  const sources = markdown => h.view._parsePreviewBlocks(markdown, entry).map(block => block.type === 'image' ? block.value.src : block.text);
+  const pic = 'resource:img/my pic (1).png';
+  assert.deepEqual([...sources('![a](img/my%20pic%20(1).png)')], [pic]);
+  assert.deepEqual([...sources('![a](<img/my pic (1).png>)')], [pic]);
+  assert.deepEqual([...sources('![a](img/my%20pic%20(1).png "A title")')], [pic]);
+  assert.deepEqual([...sources('![a](100%25.png)')], ['resource:100%25.png']);
+  assert.deepEqual([...sources('![[img/my pic (1).png|100]] ![b](https://e.com/b.png) after')], [pic, 'https://e.com/b.png', 'after']);
+  assert.deepEqual([...sources('![a](bad%zz.png)')], [null]);
+});
+
+test('preview text keeps characters that are not formatting', () => {
+  const h = harness();
+  const cases = {
+    'snake_case_name, C# and F#': 'snake_case_name, C# and F#',
+    '5 > 3, 2 * 3 * 4, ~/path a~b #tag': '5 > 3, 2 * 3 * 4, ~/path a~b #tag',
+    '**bold *both* x** _it_ __b__ ~~s~~ ==h== ***bi***': 'bold both x it b s h bi',
+    '`a_b *c*` and ``x`y``': 'a_b *c* and x`y',
+    '\\*not italic\\* 1\\. x': '*not italic* 1. x',
+    '> > quoted': 'quoted',
+    '[[Note#Part one]] [[a_b_c|la_be_l]] [web](https://e.com/a_(b)) ![[p.png|100]]': 'Note > Part one la_be_l web p.png',
+  };
+  for (const [text, expected] of Object.entries(cases)) assert.equal(h.view._cleanPreviewText(text), expected);
+});
+
+test('comments are hidden, except inside code', () => {
+  const h = harness();
+  const text = body => h.extractBodyMarkdown(body);
+  assert.equal(text('a %%x%% b\n%%\nlong\n%%\nc <!-- y --> d'), 'a  b\n\nc  d');
+  assert.equal(text('```\n%%x%%\n```\n`%%y%%` z\n~~~\n<!-- k -->'), '```\n%%x%%\n```\n`%%y%%` z\n~~~\n<!-- k -->');
+  assert.equal(text('100%% unclosed'), '100%% unclosed');
+});
+
+test('preview blocks: task and list markers, code fences, rules', () => {
+  const h = harness(), [entry] = h.entries(1);
+  const parse = markdown => JSON.parse(JSON.stringify(h.view._parsePreviewBlocks(markdown, entry)));
+  assert.deepEqual(parse('1. [ ] a\n+ [x] b\n- [/] c\n- [ ]\n- [a](b)').map(b => [b.type, b.text, b.checked]),
+    [['task', 'a', false], ['task', 'b', true], ['task', 'c', true], ['task', '', false], ['bullet', 'a', false]]);
+  assert.deepEqual(parse('1. a\n   2) b\n+ c').map(b => [b.type, b.marker, b.indent, b.text]),
+    [['bullet', '1.', '', 'a'], ['bullet', '2)', '   ', 'b'], ['bullet', '-', '', 'c']]);
+  assert.deepEqual(parse('~~~js\na\n\n  b\n```\n~~~\n- x\n  ````\n  # c\n  ```\n  ````\nz').map(b => b.value ? [b.value.language, b.value.lines] : b.text),
+    [['js', ['a', '', '  b', '```']], 'x', ['', ['# c', '```']], 'z']);
+  assert.deepEqual(parse('a\n---\n***\n```inline``` b').map(b => b.text), ['a', 'inline b']);
+});
+
+test('groups become sections below the pinned notes, with display names and link text', async () => {
+  const { h, view, cards, update } = liveView(6);
+  const entries = view.data.data;
+  h.metadata.set('note1.md', { frontmatter: { keep_pinned: true } });
+  h.metadata.set('note5.md', { frontmatter: { keep_pinned: true } });
+  const group = (key, list) => ({ key, entries: list, hasKey: () => key !== undefined });
+  view.config.getDisplayName = id => id === 'note.status' ? 'State' : id;
+  const labels = () => [...view._contentEl.querySelectorAll('.kg-section-label')].map(el => el.textContent);
+  view.data.groupedData = [group(undefined, entries)];
+  await update();
+  assert.deepEqual(labels(), ['Pinned', 'Others']);
+
+  // Same entries in the same order, now grouped.
+  view.config.groupBy = { property: 'note.status' };
+  view.data.groupedData = [group('[[a|Open]]', entries.slice(0, 3)), group('done', entries.slice(3, 5)), group(undefined, entries.slice(5))];
+  await update();
+  assert.deepEqual(labels(), ['Pinned', 'State: Open', 'State: done']);
+  assert.deepEqual(JSON.parse(JSON.stringify(view._virtual.sections.map(s => s.items.map(i => i.entry.file.path)))),
+    [['note1.md', 'note5.md'], ['note0.md', 'note2.md'], ['note3.md', 'note4.md']]);
+
+  h.metadata.set('note5.md', {});
+  await update();
+  assert.deepEqual(labels(), ['Pinned', 'State: Open', 'State: done', 'State: None']);
+  assert.equal(cards().size, 6);
+});
+
+test('one measuring batch covers several small groups', async () => {
+  const { h, view, update } = liveView(60);
+  const entries = view.data.data;
+  view.data.groupedData = entries.map((entry, i) => ({ key: `g${i}`, entries: [entry], hasKey: () => true }));
+  let batches = 0;
+  const measure = view._measureItems;
+  view._measureItems = function (...args) { batches++; return measure.apply(this, args); };
+  await update();
+  assert.ok(view._virtual.sections.filter(section => section.measuredPrefixEnd === 0).length >= 10);
+  assert.ok(batches <= 6, `${batches} batches`);
+});
+
+test('properties show their display name and the text of links', async () => {
+  const { view, cards, update } = liveView(1);
+  view.data.properties = ['note.rel'];
+  let name = 'Related';
+  view.config.getDisplayName = () => name;
+  view.data.data[0].getValue = () => '[[a/b#c|Label]], [[Other#Part]]';
+  const props = () => cards().get('note0.md').querySelector('.kg-prop').textContent;
+  await update();
+  assert.equal(props(), 'RelatedLabel, Other > Part');
+  name = 'Renamed';
+  await update();
+  assert.equal(props(), 'RenamedLabel, Other > Part');
+});
+
+test('a failed property change is reported', async () => {
+  const { h, view, cards, update } = liveView(1);
+  const notices = [];
+  h.obsidian.Notice = class { constructor(text) { notices.push(text); } };
+  h.context.console = { ...console, error() {} };
+  view.app.fileManager = { processFrontMatter: async () => { throw Error('bad YAML'); } };
+  await update();
+  await cards().get('note0.md')._kgActions.pin();
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /note0/);
+});
