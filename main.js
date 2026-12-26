@@ -1591,8 +1591,8 @@ class KeepGridView extends obsidian.BasesView {
 		};
 
 		const handleDelete = async () => {
-			new ConfirmModal(this.app, `Move "${file.name}" to trash?`, async () => {
-				await this.app.vault.trash(file, true);
+			new ConfirmModal(this.app, `Delete "${file.name}"? This follows the "Deleted files" setting in Obsidian.`, async () => {
+				await this.app.fileManager.trashFile(file);
 			}).open();
 		};
 
