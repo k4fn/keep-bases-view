@@ -74,11 +74,16 @@ Plugin settings apply across views: specific `.base` path (empty by default), op
 ## Virtual Masonry Requirements
 
 - Use the virtual masonry renderer for all card grids, with absolutely positioned cards and an 8 px gap.
-- Measure card heights in a hidden container before mounting them. Process up to 40 cards per asynchronous batch, fetching and parsing each card independently.
+- Measure card heights in a hidden container before mounting them. Process up to 40 cards per asynchronous batch while the visible area waits, and up to 10 otherwise, fetching and parsing each card independently.
+- While the view is idle, keep measuring up to 300 cards below the mounted window, so that scrolling rarely waits. Idle measuring must not download images from the web.
+- Give each mounted card its own reusable slot element. Do not add or remove direct children of the grid while scrolling: Obsidian's sibling selectors would make the browser recalculate the styles of every mounted card.
+- Keep the mounted cards until the view has scrolled 120 px, and keep the scroll container composited (`will-change: scroll-position`) so that displays below 150% scaling do not repaint every card in each frame.
 - Follow strict prefix order: within each section, only mount cards at or before the last consecutively measured item. Finish measuring all Pinned cards before mounting any Others cards.
 - For deep jumps and scroll restoration, measure the required prefix from the beginning rather than mounting cards at estimated positions.
 - Hide content during scroll restoration until the required prefix is ready and the saved scroll position can be applied.
 - Show a fixed, non-interactive `Measuring cards...` status while the visible area or restoration is waiting for measurement; keep the status outside the masonry layout.
+- When only entries change (a note is edited, added, removed, pinned or reordered, or an image file changes), keep the cards whose signature is the same and replace only the others. Measure up to 40 changed cards first, for at most 300 ms, while the current cards stay on screen. The result must equal a full render. View options, plugin settings and CSS changes still render everything.
+- Give each embedded `.base` preview its own component and unload it when its card leaves the page.
 - Reuse section item objects during layout. Keep each item's measured height and image locks throughout the current render and layout epoch, even if its shared cache entry is evicted.
 - Do not change an already mounted card's height, column, or Y coordinate because later cards finish measuring, images finish loading, or a failure TTL expires. Data/configuration changes and explicit resize reflows initiate a new layout as appropriate.
 - Separate the mount range from the measurement range. Calculate mount overscan as `max(600, min(1200, round(2200 / sqrt(columnCount))))` px. Advance prefix measurement toward the viewport bottom plus 2,000 px when scrolling down, or 800 px when scrolling up.

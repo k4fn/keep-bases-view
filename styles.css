@@ -13,6 +13,9 @@
 	container-type: inline-size;
 	overflow-anchor: auto;
 	position: relative;
+	/* Without this, displays below 150% scaling scroll on the main thread and
+	   repaint every mounted card in each frame. */
+	will-change: scroll-position;
 }
 
 .kg-content {
@@ -717,8 +720,10 @@ body.is-mobile .kg-container {
 	background: transparent;
 }
 
-/* Make ALL elements inside the base embed transparent so they take the card's color. */
-.kg-card-body.kg-card-body-base.kg-card-body-base .internal-embed * {
+/* Make elements inside the base embed transparent so they take the card's color.
+   Cards of an embedded Keep view keep their own colors, which their bottom fade
+   also uses. :where() adds no specificity. */
+.kg-card-body.kg-card-body-base.kg-card-body-base .internal-embed *:not(:where(.internal-embed .kg-card, .internal-embed .kg-card *)) {
 	background-color: transparent;
 	background: transparent;
 }
