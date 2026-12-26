@@ -722,27 +722,6 @@ test('emptying a view and filling it again starts over', async () => {
   assert.ok([...cards().values()].every(card => card.isConnected));
 });
 
-test('embedded .base views are unloaded with their card', async () => {
-  const { h, view, cards, update } = liveView(3);
-  const loaded = new Set();
-  view.addChild = child => { loaded.add(child); return child; };
-  view.removeChild = child => { loaded.delete(child); };
-  h.obsidian.Component = class {};
-  h.obsidian.MarkdownRenderer = { render: async () => {} };
-  view.data.data[1].file.extension = 'base';
-  await update();
-  assert.equal(loaded.size, 1);
-  view.data.data[0].file.stat = { mtime: 9, size: 9 };
-  await update();
-  assert.equal(loaded.size, 1);
-  view._unmountVirtualCard(cards().get('note1.md'));
-  assert.equal(loaded.size, 0);
-  view._renderVirtualWindow();
-  assert.equal(loaded.size, 1);
-  view._teardown();
-  assert.equal(loaded.size, 0);
-});
-
 test('unusual tags and failing properties never hide the cards', async () => {
   const { h, view, cards, update } = liveView(5);
   const tags = [[null, 2024, ' x ', { a: 1 }], 'one, two', 7, null];
@@ -882,4 +861,25 @@ test('a failed property change is reported', async () => {
   await cards().get('note0.md')._kgActions.pin();
   assert.equal(notices.length, 1);
   assert.match(notices[0], /note0/);
+});
+
+test('embedded .base views are unloaded with their card', async () => {
+  const { h, view, cards, update } = liveView(3);
+  const loaded = new Set();
+  view.addChild = child => { loaded.add(child); return child; };
+  view.removeChild = child => { loaded.delete(child); };
+  h.obsidian.Component = class {};
+  h.obsidian.MarkdownRenderer = { render: async () => {} };
+  view.data.data[1].file.extension = 'base';
+  await update();
+  assert.equal(loaded.size, 1);
+  view.data.data[0].file.stat = { mtime: 9, size: 9 };
+  await update();
+  assert.equal(loaded.size, 1);
+  view._unmountVirtualCard(cards().get('note1.md'));
+  assert.equal(loaded.size, 0);
+  view._renderVirtualWindow();
+  assert.equal(loaded.size, 1);
+  view._teardown();
+  assert.equal(loaded.size, 0);
 });
