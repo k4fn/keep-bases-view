@@ -301,6 +301,35 @@ body.is-mobile .kg-container {
 	}
 }
 
+/* Without a mouse there is no hover: only show that a card is pinned. The
+   other actions are in the menu that a long press opens. */
+@media not all and (hover: hover) and (pointer: fine) {
+	.kg-card .kg-card-actions,
+	.kg-card .kg-pin-btn:not(.is-pinned) {
+		display: none;
+	}
+
+	.kg-card .kg-pin-btn.is-pinned {
+		position: absolute;
+		top: 8px;
+		right: 8px;
+		width: 18px;
+		height: 18px;
+		padding: 0;
+		background: transparent;
+		border: none;
+		box-shadow: none;
+		opacity: 0.55;
+		color: var(--text-muted);
+		pointer-events: none;
+	}
+
+	.kg-pin-btn .svg-icon {
+		width: 14px;
+		height: 14px;
+	}
+}
+
 /* ── Cover image ───────────────────────────────────────────── */
 .kg-card-cover {
 	display: block;

@@ -16,7 +16,8 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Keep horizontal and vertical masonry gaps compact.
 - Split notes with `keep_pinned: true` into a `Pinned` section when pinned notes are enabled.
 - Display all other notes in an `Others` section when pinned notes exist.
-- Preserve the current tab's scroll position when opening a card and returning to the view.
+- When the view is grouped, show one section per group instead of `Others`, labelled with the group property's display name and value (`None` without a value). Pinned notes stay in the `Pinned` section above the groups.
+- Preserve the current tab's scroll position when opening a card and returning to the view. Do not save it when the note opens in another tab, because the view stays open.
 - Reset scroll naturally when the view/tab itself is closed and opened fresh.
 - Use the Bases-provided scroll element as the only vertical scroll container.
 - Allow pinning and unpinning Markdown notes via `keep_pinned` frontmatter.
@@ -25,21 +26,26 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Allow deleting a file after confirmation by moving it to the system trash, or to the vault's `.trash` folder when the system trash is not available.
 - Show a context menu with open in new tab, pin/unpin, color, and delete actions.
 - Show desktop hover controls for pin, color, and delete actions.
+- Without a hovering pointer (a desktop used by touch), hide the hover controls and only mark pinned cards.
+- Show a notice when a note's properties cannot be changed, for example because they are not valid YAML.
+- Open the color palette in the window that contains the view.
 - Create desktop controls lazily on hover; show the pinned indicator immediately for pinned cards. Use the context menu for mobile actions.
-- Open a clicked card in a popup editor by default.
+- Open a clicked card in a popup editor by default, without opening other tabs.
 - Open a clicked card in the current tab when the popup setting is disabled, or in a new tab, split, or window according to Obsidian's modifier keys.
 - Trigger Obsidian hover previews for cards. By default they require the `Ctrl` / `Cmd` key.
 - Display a configurable title property, falling back to the file basename/name.
-- Display selected Bases properties, excluding duplicate title and file-name properties.
-- Display up to five tags from frontmatter and inline metadata when enabled.
+- Display selected Bases properties, excluding duplicate title and file-name properties. Use their display names from the Base, and show links as their text.
+- Display up to five tags from frontmatter and inline metadata when enabled. Skip empty tags, accept numbers, and split text at commas and spaces.
+- If a part of a card cannot be rendered, leave out that part and keep the card.
 - Display an optional cover image from a configured property.
 - Support cover image `cover` and `contain` fit modes.
 - Render Markdown and text body previews with a lightweight renderer only.
-- Remove frontmatter from body previews.
+- Remove frontmatter and comments (`%%` and HTML) from body previews.
+- Remove only paired formatting marks from preview text, so that `snake_case`, `C#` and `5 > 3` stay as written. Keep inline code unchanged.
 - Limit body preview length and preview height.
 - Extract at most the first 25 body lines and 1,000 characters; bound visible preview lines according to the configured preview height.
 - Allow body image previews to be disabled independently of cover images.
-- Represent common Markdown structures in lightweight previews where practical, including paragraphs, headings, bullet lines, task checkboxes, code blocks, tables, callouts, and images.
+- Represent common Markdown structures in lightweight previews where practical, including paragraphs, headings, bullet lines, task checkboxes (with any list marker and any status character), code blocks (backtick and tilde fences, also in list items), tables, callouts, and images.
 - Optionally show checklists as Google Keep does: unchecked items stay on top, and checked items follow their list under `N Completed items`, below greyed copies of parents that stay on top. An item with an unchecked descendant stays on top. On phones, leave checked items out and end the list with `+ N ticked items`. Apply the preview line and character limits after this rearrangement, and leave lists in blockquotes and callouts as written.
 - Add a bottom fade only when preview content is actually clipped or truncated.
 - Hide body preview spacing when a file has no renderable body preview.
@@ -74,11 +80,11 @@ Plugin settings apply across views: specific `.base` path (empty by default), op
 ## Virtual Masonry Requirements
 
 - Use the virtual masonry renderer for all card grids, with absolutely positioned cards and an 8 px gap.
-- Measure card heights in a hidden container before mounting them. Process up to 40 cards per asynchronous batch while the visible area waits, and up to 10 otherwise, fetching and parsing each card independently.
+- Measure card heights in a hidden container before mounting them. Process up to 40 cards per asynchronous batch while the visible area waits, and up to 10 otherwise, across section boundaries, fetching and parsing each card independently.
 - While the view is idle, keep measuring up to 300 cards below the mounted window, so that scrolling rarely waits. Idle measuring must not download images from the web.
 - Give each mounted card its own reusable slot element. Do not add or remove direct children of the grid while scrolling: Obsidian's sibling selectors would make the browser recalculate the styles of every mounted card.
 - Keep the mounted cards until the view has scrolled 120 px, and keep the scroll container composited (`will-change: scroll-position`) so that displays below 150% scaling do not repaint every card in each frame.
-- Follow strict prefix order: within each section, only mount cards at or before the last consecutively measured item. Finish measuring all Pinned cards before mounting any Others cards.
+- Follow strict prefix order: within each section, only mount cards at or before the last consecutively measured item. Finish measuring all cards of a section before mounting any cards of the next one.
 - For deep jumps and scroll restoration, measure the required prefix from the beginning rather than mounting cards at estimated positions.
 - Hide content during scroll restoration until the required prefix is ready and the saved scroll position can be applied.
 - Show a fixed, non-interactive `Measuring cards...` status while the visible area or restoration is waiting for measurement; keep the status outside the masonry layout.
@@ -99,7 +105,7 @@ Plugin settings apply across views: specific `.base` path (empty by default), op
 ## Image Requirements
 
 - Keep cover frames stable with a 16:9 aspect ratio and a 180 px maximum height, supporting `cover` and `contain`. Retry cover resolution when metadata is not initially ready.
-- Resolve body images from supported wiki and Markdown image lines, including local Vault files and external HTTP(S) URLs.
+- Resolve body images from supported wiki and Markdown image lines, including local Vault files and external HTTP(S) URLs. Accept URL-encoded paths, paths in angle brackets, and titles. Show text that follows an image on the same line.
 - Resolve image dimensions before measuring cards. Share both in-flight promises and completed probe results across views through the plugin.
 - Limit image probes to eight concurrent loads. Start a 3,000 ms timeout when a probe acquires a slot; treat errors, invalid dimensions, and timeouts as failures.
 - Reserve a successful body's image wrapper using its natural width/height ratio. Display the image at full available width with automatic height; do not substitute a 16:9 crop for body images. The overall body preview height limit still applies.
