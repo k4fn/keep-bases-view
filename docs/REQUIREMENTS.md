@@ -22,7 +22,7 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Allow pinning and unpinning Markdown notes via `keep_pinned` frontmatter.
 - Allow card color changes on Markdown notes via `keep_color` frontmatter.
 - Offer the default, Google Keep, or a custom color palette. Palette and custom colors have a light and a dark mode color. Cards keep a color from another palette as long as it is defined.
-- Allow deleting a file after confirmation by moving it to the system trash, or to the vault's `.trash` folder when the system trash is not available.
+- Allow deleting a file after confirmation, following Obsidian's "Deleted files" setting (system trash, the vault's `.trash` folder, or permanent deletion).
 - Show a context menu with open in new tab, pin/unpin, color, and delete actions.
 - Show desktop hover controls for pin, color, and delete actions.
 - Create desktop controls lazily on hover; show the pinned indicator immediately for pinned cards. Use the context menu for mobile actions.

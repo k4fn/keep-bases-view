@@ -72,7 +72,7 @@ Right-click a card on desktop, or long-press on mobile, to access:
 | **Open in new tab** | Opens the note in a new Obsidian tab. |
 | **Pin / Unpin** | Toggles `keep_pinned` frontmatter. Markdown files only. |
 | **Change color** | Sets `keep_color` frontmatter. Markdown files only. |
-| **Delete** | Moves the file to the system trash after confirmation, or to the vault's `.trash` folder if the system trash is not available. |
+| **Delete** | Deletes the file after confirmation, following the **Deleted files** setting in Obsidian (system trash, the vault's `.trash` folder, or permanent deletion). |
 
 Desktop cards also show hover controls for pin, color, and delete.
 

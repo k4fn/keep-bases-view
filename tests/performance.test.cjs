@@ -742,3 +742,17 @@ test('embedded .base views are unloaded with their card', async () => {
   view._teardown();
   assert.equal(loaded.size, 0);
 });
+
+test('deleting a card asks first, then follows the Obsidian trash setting', async () => {
+  const { h, view, cards, update } = liveView(3);
+  const trashed = [], modals = [];
+  view.app.fileManager = { trashFile: async file => { trashed.push(file.path); return true; } };
+  h.obsidian.Modal.prototype.open = function () { modals.push(this); };
+  await update();
+  await cards().get('note1.md')._kgActions.delete();
+  assert.equal(modals.length, 1);
+  assert.match(modals[0].message, /note1\.md/);
+  assert.deepEqual(trashed, []);
+  await modals[0].onConfirm();
+  assert.deepEqual(trashed, ['note1.md']);
+});
