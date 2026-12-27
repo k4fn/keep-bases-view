@@ -1259,6 +1259,16 @@ body.has-native-chrome:has(> .modal-container:not(.is-closing) > .kg-edit-modal)
 	visibility: visible;
 }
 
+/* While typing on mobile, fit the popup above the on-screen keyboard and the toolbar,
+   which overlay the page. Padding rather than bottom keeps the backdrop full size. */
+.is-mobile.mod-toolbar-open .modal-container:has(> .kg-edit-modal) {
+	padding-top: var(--safe-area-inset-top, 0px);
+	padding-bottom: calc(var(--keyboard-height, 0px) + var(--mobile-toolbar-height, 0px));
+}
+.is-mobile.mod-toolbar-open .modal.kg-edit-modal {
+	max-height: min(900px, calc(100% - 16px));
+}
+
 /* ── Override Obsidian's "Readable Line Length" inside the modal ── */
 .modal.kg-edit-modal {
 	--file-line-width: 100%;

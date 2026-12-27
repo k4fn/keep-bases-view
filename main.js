@@ -2449,6 +2449,7 @@ class KeepEditModal extends obsidian.Modal {
 			this.leaf.containerEl.addEventListener("focusin", event => {
 				if (!event.target.closest?.(".internal-embed")) this._setActiveEditor();
 			});
+			this._keepCursorVisible();
 		} catch (err) {
 			console.error("[KeepBasesView] Failed to mount detached leaf:", err);
 			contentEl.createEl("p", { text: "Failed to load the standard editor." });
@@ -2456,6 +2457,7 @@ class KeepEditModal extends obsidian.Modal {
 	}
 
 	onClose() {
+		this._resizeObserver?.disconnect();
 		if (this.leaf) {
 			const { workspace } = this.app;
 			if (workspace._activeEditor === this.leaf.view) workspace._activeEditor = null;
@@ -2471,6 +2473,18 @@ class KeepEditModal extends obsidian.Modal {
 	_setActiveEditor() {
 		const { workspace } = this.app, view = this.leaf?.view;
 		if ("_activeEditor" in workspace && view instanceof obsidian.MarkdownView) workspace._activeEditor = view;
+	}
+
+	// The popup shrinks when the on-screen keyboard opens, which can hide the tapped line.
+	_keepCursorVisible() {
+		if (!obsidian.Platform.isMobile) return;
+		let height = 0;
+		this._resizeObserver = new ResizeObserver(([{ contentRect }]) => {
+			const editor = this.leaf?.view?.editor, shrunk = contentRect.height < height;
+			height = contentRect.height;
+			if (shrunk && editor?.hasFocus()) editor.scrollIntoView({ from: editor.getCursor("head"), to: editor.getCursor("head") });
+		});
+		this._resizeObserver.observe(this.leaf.containerEl);
 	}
 
 	// Obsidian turns all command hotkeys off while a modal is open.
