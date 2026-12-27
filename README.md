@@ -16,6 +16,7 @@ A custom [Bases](https://obsidian.md/help/bases) view plugin for Obsidian that d
 | Feature | Description |
 | --- | --- |
 | **Keep-style cards** | Show Bases results as compact cards. |
+| **Groups** | Show each group in a section of its own when **Group** is set in the Bases toolbar. |
 | **Pinned notes** | Show notes with `keep_pinned: true` in a separate `Pinned` section. |
 | **Card colors** | Color notes with `keep_color` frontmatter. |
 | **Cover images** | Display a cover image from a configured property. |
@@ -74,7 +75,7 @@ Right-click a card on desktop, or long-press on mobile, to access:
 | **Change color** | Sets `keep_color` frontmatter. Markdown files only. |
 | **Delete** | Deletes the file after confirmation, following the **Deleted files** setting in Obsidian (system trash, the vault's `.trash` folder, or permanent deletion). |
 
-Desktop cards also show hover controls for pin, color, and delete.
+Desktop cards also show hover controls for pin, color, and delete when a mouse is used.
 
 ## Commands
 
