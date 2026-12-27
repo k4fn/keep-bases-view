@@ -964,7 +964,7 @@ function popupModal(app) {
   h.obsidian.Modal.prototype.scope = new Scope();
   const modal = new h.KeepEditModal(app, {}, {});
   modal.app = app;
-  return { modal, Scope };
+  return { modal, Scope, document: h.window.document };
 }
 
 test('popup hotkeys run note commands, not commands for the tabs behind', () => {
@@ -1006,4 +1006,33 @@ test('the popup works without the internals that commands need', () => {
   modal._registerHotkeys();
   modal._setActiveEditor();
   assert.deepEqual(modal.app.workspace, {});
+});
+
+test('the native editing toolbar stays while the popup is on top, and only then', () => {
+  const sent = [], proto = {
+    send(message) { sent.push(message); },
+    getToolbar: hidden => ({ hidden }), getAndroidEditingToolbar: hidden => hidden ? null : { items: [1] },
+  };
+  const nativeChrome = Object.create(proto);
+  const { modal, document } = popupModal({ nativeChrome });
+  const container = className => Object.assign(document.createElement('div'), { className });
+  modal.containerEl = container('modal-container');
+  document.body.append(modal.containerEl);
+  modal._keepNativeToolbar();
+  const android = { bars: { editing: null, header: {}, dim: [0], interactive: false, toolbar: { hidden: true } } };
+  nativeChrome.send(android);
+  assert.deepEqual({ ...sent.pop().bars }, { editing: { items: [1] }, header: null, dim: null, interactive: true, toolbar: { hidden: true } });
+  nativeChrome.send({ groups: [], toolbar: { hidden: true } });
+  assert.equal(sent.pop().toolbar.hidden, false);
+
+  const palette = container('modal-container');
+  document.body.append(palette);
+  nativeChrome.send(android);
+  assert.equal(sent.pop(), android);
+  palette.className += ' is-closing';
+  nativeChrome.send(android);
+  assert.notEqual(sent.pop(), android);
+
+  modal._restoreNativeChrome();
+  assert.equal(nativeChrome.send, proto.send);
 });

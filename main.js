@@ -2442,6 +2442,7 @@ class KeepEditModal extends obsidian.Modal {
 			this.leaf = new obsidian.WorkspaceLeaf(this.app);
 			contentEl.appendChild(this.leaf.containerEl);
 			this._registerHotkeys();
+			this._keepNativeToolbar();
 			await this.leaf.openFile(this.file);
 			if (!this.leaf) return; // Closed while the note was loading.
 			this._setActiveEditor();
@@ -2458,6 +2459,7 @@ class KeepEditModal extends obsidian.Modal {
 
 	onClose() {
 		this._resizeObserver?.disconnect();
+		this._restoreNativeChrome?.();
 		if (this.leaf) {
 			const { workspace } = this.app;
 			if (workspace._activeEditor === this.leaf.view) workspace._activeEditor = null;
@@ -2473,6 +2475,49 @@ class KeepEditModal extends obsidian.Modal {
 	_setActiveEditor() {
 		const { workspace } = this.app, view = this.leaf?.view;
 		if ("_activeEditor" in workspace && view instanceof obsidian.MarkdownView) workspace._activeEditor = view;
+	}
+
+	// On Android phones and iPhones the app draws the editing toolbar natively from messages
+	// that Obsidian sends, and those leave it out while any modal is open. Put it back while
+	// the popup is on top. If that is not possible, styles.css shows Obsidian's own toolbar.
+	_keepNativeToolbar() {
+		const chrome = this.app.nativeChrome;
+		if (!chrome) return;
+		const { send } = chrome;
+		if (typeof send !== "function" || typeof chrome.getToolbar !== "function"
+			|| (obsidian.Platform.isAndroidApp && typeof chrome.getAndroidEditingToolbar !== "function")) {
+			this.modalEl.addClass("kg-web-toolbar");
+			return;
+		}
+		const patched = message => {
+			try {
+				if (this._isOnTop()) message = this._withEditingToolbar(chrome, message);
+			} catch (err) {
+				console.error("[KeepBasesView] Failed to keep the editing toolbar:", err);
+			}
+			return send.call(chrome, message);
+		};
+		chrome.send = patched;
+		this._restoreNativeChrome = () => {
+			if (chrome.send === patched) delete chrome.send;
+			this._restoreNativeChrome = null;
+		};
+	}
+
+	_isOnTop() {
+		const overlays = [...document.body.children].filter(el => el.matches(".modal-container, .menu") && !el.matches(".is-closing, .mod-native-alert"));
+		return overlays.length === 1 && overlays[0] === this.containerEl;
+	}
+
+	_withEditingToolbar(chrome, message) {
+		if (message.bars) { // Android
+			const editing = chrome.getAndroidEditingToolbar(false);
+			// The dimming and the touch block for modals cover all native bars, so lift them
+			// for the editing toolbar and leave out the header, which would show over the popup.
+			return editing ? { ...message, bars: { ...message.bars, editing, header: null, dim: null, interactive: true } } : message;
+		}
+		if ("toolbar" in message) return { ...message, toolbar: chrome.getToolbar(false) };
+		return message;
 	}
 
 	// The popup shrinks when the on-screen keyboard opens, which can hide the tapped line.

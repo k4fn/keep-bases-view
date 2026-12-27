@@ -1253,9 +1253,9 @@ body.is-mobile .kg-container {
 	display: none;
 }
 
-/* On Android phones and iPhones, Obsidian draws the editing toolbar natively, hides its own one,
-   and takes the native one away while any modal is open. Show Obsidian's own instead. */
-body.has-native-chrome:has(> .modal-container:not(.is-closing) > .kg-edit-modal) .mobile-toolbar {
+/* Only if the plugin could not keep the toolbar that Android phones and iPhones draw
+   natively: show Obsidian's own one, which it hides there. */
+body.has-native-chrome:has(> .modal-container:not(.is-closing) > .kg-edit-modal.kg-web-toolbar) .mobile-toolbar {
 	visibility: visible;
 }
 
