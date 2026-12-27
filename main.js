@@ -716,7 +716,8 @@ class KeepGridView extends obsidian.BasesView {
 		this._scrollRestoreKey = scrollKey;
 		const savedRecord = this.plugin?._scrollPositions?.get(scrollKey);
 		const savedScrollTop = savedRecord?.persist === true ? savedRecord.top : this._localScrollTop;
-		if (savedRecord != null) this.plugin._scrollPositions.delete(scrollKey);
+		// The results can arrive after a first render without entries.
+		if (savedRecord != null && entries.length > 0) this.plugin._scrollPositions.delete(scrollKey);
 		const shouldRestoreSavedScroll = savedScrollTop != null && savedScrollTop > 0;
 		const previousScrollTop = savedScrollTop ?? this._scrollEl.scrollTop;
 		this._renderSignature = signature;
@@ -1492,6 +1493,16 @@ class KeepGridView extends obsidian.BasesView {
 	}
 
 	_getScrollKey(entries) {
+		// The key must not depend on the order of the cards: editing a note moves
+		// its card in a view sorted by modified time. Several embedded views can
+		// share a note, so only the view of an opened .base file gets this key.
+		let own = null;
+		this.app?.workspace?.iterateAllLeaves?.(leaf => {
+			if (leaf.view?.getViewType?.() === "bases" && leaf.view.containerEl?.contains(this._scrollEl)) own = leaf;
+		});
+		// The same file can be open in several tabs, each with its own position.
+		if (own?.view.file?.path) return `leaf:${[own.id, own.view.file.path, this.config?.name].join("\u001f")}`;
+
 		const candidates = [
 			this._controller?.file?.path,
 			this._controller?.sourceFile?.path,

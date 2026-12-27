@@ -752,6 +752,39 @@ test('the scroll position is saved only when the note replaces the view', async 
   assert.equal(h.plugin._scrollPositions.size, 1);
 });
 
+test('a saved scroll position is found again after an edit reorders the cards, per tab and view', () => {
+  const { h, view } = liveView(80);
+  const leaf = (id, type, path, containerEl) => ({ id, view: { getViewType: () => type, file: { path }, containerEl } });
+  const other = leaf('b', 'bases', 'Cards.base', h.window.document.createElement('div'));
+  let own = leaf('a', 'bases', 'Cards.base', h.window.document.body);
+  view.app.workspace.iterateAllLeaves = fn => { fn(own); fn(other); };
+  view.config.name = 'Keep';
+  const entries = view.data.data, key = view._getScrollKey(entries);
+  view._scrollEl.scrollTop = 1200;
+  view._saveScrollPosition(null, true);
+
+  view._localScrollTop = null;
+  view.data.data = [];
+  view.render();
+  assert.equal(h.plugin._scrollPositions.size, 1);
+
+  const restored = [];
+  view._renderVirtual = (list, token, top, restoring) => restored.push(top, restoring);
+  view.data.data = [entries[40], ...entries.filter((_, i) => i !== 40)];
+  view.render();
+  assert.deepEqual(restored, [1200, true]);
+  assert.equal(h.plugin._scrollPositions.size, 0);
+
+  view.config.name = 'Second';
+  assert.notEqual(view._getScrollKey(entries), key);
+  view.config.name = 'Keep';
+  own = leaf('c', 'bases', 'Cards.base', h.window.document.body);
+  assert.notEqual(view._getScrollKey(entries), key);
+  // Embedded views in one note are told apart by their entries.
+  own = leaf('a', 'markdown', 'Note.md', h.window.document.body);
+  assert.notEqual(view._getScrollKey(entries), view._getScrollKey(entries.slice(1)));
+});
+
 test('body images: encoded paths, angle brackets, titles and text on the same line', () => {
   const h = harness(), [entry] = h.entries(1);
   for (const path of ['img/my pic (1).png', '100%25.png']) h.files.set(path, Object.assign(new h.obsidian.TFile(path)));
