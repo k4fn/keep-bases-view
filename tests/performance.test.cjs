@@ -1033,6 +1033,45 @@ test('the native editing toolbar stays while the popup is on top, and only then'
   nativeChrome.send(android);
   assert.notEqual(sent.pop(), android);
 
-  modal._restoreNativeChrome();
-  assert.equal(nativeChrome.send, proto.send);
+  // A popup opened from this one takes over, and gives the toolbar back when it closes.
+  const inner = popupModal({ nativeChrome }).modal;
+  inner.containerEl = container('modal-container');
+  document.body.append(inner.containerEl);
+  inner._isOnTop = () => document.body.lastElementChild === inner.containerEl;
+  inner._keepNativeToolbar();
+  nativeChrome.send(android);
+  assert.equal(sent.pop().bars.interactive, true);
+  inner._restores[0]();
+  inner.containerEl.remove();
+  nativeChrome.send(android);
+  assert.equal(sent.pop().bars.interactive, true);
+
+  modal._restores[0]();
+  assert.equal(Object.hasOwn(nativeChrome, 'send'), false);
+});
+
+test('scrolling in the popup does not move the navigation of the tab behind', () => {
+  const scrolled = [], mobileNavbar = { onScroll(el) { scrolled.push(el); } }, { onScroll } = mobileNavbar;
+  const { modal, document } = popupModal({ mobileNavbar });
+  modal.contentEl = document.createElement('div');
+  const inside = modal.contentEl.appendChild(document.createElement('div')), outside = document.createElement('div');
+  modal._keepNavigationStill();
+  mobileNavbar.onScroll(inside);
+  mobileNavbar.onScroll(outside);
+  assert.deepEqual(scrolled, [outside]);
+  modal._restores[0]();
+  assert.equal(mobileNavbar.onScroll, onScroll);
+});
+
+test('a card inside a .base preview is left to the view in there', async () => {
+  const { h, cards, update } = liveView(3);
+  await update();
+  const container = cards().get('note1.md').appendChild(h.window.document.createElement('div'));
+  container.className = 'kg-container';
+  const nested = container.appendChild(h.window.document.createElement('div'));
+  nested.className = 'kg-card';
+  let handled = 0;
+  nested._kgHandlers = { click() { handled++; } };
+  nested.dispatchEvent(new h.window.MouseEvent('click', { bubbles: true }));
+  assert.equal(handled, 0);
 });

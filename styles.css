@@ -1259,6 +1259,25 @@ body.has-native-chrome:has(> .modal-container:not(.is-closing) > .kg-edit-modal.
 	visibility: visible;
 }
 
+/* On phones Obsidian leaves room for its header above and below the note. Let the text
+   reach both edges of the popup. The title starts beside the close button; without a
+   title, the note starts below the button. */
+.is-phone .kg-edit-modal:has(.workspace-leaf-content[data-type="markdown"]) > .modal-header {
+	display: none;
+}
+.is-phone .kg-edit-modal .workspace-leaf-content > .view-content {
+	height: 100%;
+}
+.is-phone .kg-edit-modal .workspace-leaf-content[data-type="markdown"] :is(.markdown-source-view > .cm-editor > .cm-scroller, .markdown-reading-view > .markdown-preview-view) {
+	padding-top: 60px;
+}
+.is-phone .kg-edit-modal .workspace-leaf-content.show-inline-title[data-type="markdown"] :is(.markdown-source-view > .cm-editor > .cm-scroller, .markdown-reading-view > .markdown-preview-view) {
+	padding-top: 14px;
+}
+.is-phone .kg-edit-modal .workspace-leaf-content.show-inline-title .inline-title {
+	padding-inline-end: 52px;
+}
+
 /* While typing on mobile, fit the popup above the on-screen keyboard and the toolbar,
    which overlay the page. Padding rather than bottom keeps the backdrop full size. */
 .is-mobile.mod-toolbar-open .modal-container:has(> .kg-edit-modal) {

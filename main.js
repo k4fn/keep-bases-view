@@ -390,6 +390,8 @@ class KeepGridView extends obsidian.BasesView {
 			const handler = event => {
 				const card = event.target.closest?.(".kg-card");
 				if (!card || !this._contentEl.contains(card)) return;
+				// A card in a .base preview belongs to the view in there, which handles it already.
+				if (card.closest(".kg-container") !== this._scrollEl) return;
 				if (type === "mouseover" && this._scrolling) return;
 				if (type === "mouseover") card._kgEnsureButtons?.();
 				const action = type === "click" ? event.target.closest?.("[data-kg-action]") : null;
@@ -2412,6 +2414,7 @@ class KeepEditModal extends obsidian.Modal {
 		this.file = file;
 		this.plugin = plugin;
 		this.leaf = null;
+		this._restores = [];
 
 		// "Find in note" puts its keys, such as Escape and F3, in the view's scope, which
 		// Obsidian uses only for the active tab. Without its parent, that scope does not
@@ -2443,6 +2446,7 @@ class KeepEditModal extends obsidian.Modal {
 			contentEl.appendChild(this.leaf.containerEl);
 			this._registerHotkeys();
 			this._keepNativeToolbar();
+			this._keepNavigationStill();
 			await this.leaf.openFile(this.file);
 			if (!this.leaf) return; // Closed while the note was loading.
 			this._setActiveEditor();
@@ -2459,10 +2463,13 @@ class KeepEditModal extends obsidian.Modal {
 
 	onClose() {
 		this._resizeObserver?.disconnect();
-		this._restoreNativeChrome?.();
+		for (const restore of this._restores.splice(0)) restore();
 		if (this.leaf) {
 			const { workspace } = this.app;
-			if (workspace._activeEditor === this.leaf.view) workspace._activeEditor = null;
+			if (workspace._activeEditor === this.leaf.view) {
+				// The note in the popup that this one was opened from, if any.
+				workspace._activeEditor = this._previousEditor?.containerEl?.isConnected ? this._previousEditor : null;
+			}
 			this.leaf.detach();
 			this.leaf = null;
 		}
@@ -2474,7 +2481,9 @@ class KeepEditModal extends obsidian.Modal {
 	// but this one is outside the workspace. Without the private field they do nothing.
 	_setActiveEditor() {
 		const { workspace } = this.app, view = this.leaf?.view;
-		if ("_activeEditor" in workspace && view instanceof obsidian.MarkdownView) workspace._activeEditor = view;
+		if (!("_activeEditor" in workspace) || !(view instanceof obsidian.MarkdownView)) return;
+		if (this._previousEditor === undefined) this._previousEditor = workspace._activeEditor;
+		workspace._activeEditor = view;
 	}
 
 	// On Android phones and iPhones the app draws the editing toolbar natively from messages
@@ -2483,30 +2492,48 @@ class KeepEditModal extends obsidian.Modal {
 	_keepNativeToolbar() {
 		const chrome = this.app.nativeChrome;
 		if (!chrome) return;
-		const { send } = chrome;
-		if (typeof send !== "function" || typeof chrome.getToolbar !== "function"
+		if (typeof chrome.send !== "function" || typeof chrome.getToolbar !== "function"
 			|| (obsidian.Platform.isAndroidApp && typeof chrome.getAndroidEditingToolbar !== "function")) {
 			this.modalEl.addClass("kg-web-toolbar");
 			return;
 		}
-		const patched = message => {
+		this._wrapMethod(chrome, "send", (send, message) => {
 			try {
 				if (this._isOnTop()) message = this._withEditingToolbar(chrome, message);
 			} catch (err) {
 				console.error("[KeepBasesView] Failed to keep the editing toolbar:", err);
 			}
-			return send.call(chrome, message);
-		};
-		chrome.send = patched;
-		this._restoreNativeChrome = () => {
-			if (chrome.send === patched) delete chrome.send;
-			this._restoreNativeChrome = null;
-		};
+			return send(message);
+		});
+	}
+
+	// Scrolling a note on a phone hides or shows the status bar and the header of the tab.
+	// Behind the popup, that makes the tab's title slide in and out.
+	_keepNavigationStill() {
+		this._wrapMethod(this.app.mobileNavbar, "onScroll", (onScroll, scrollEl) => {
+			if (!this.contentEl.contains(scrollEl)) return onScroll(scrollEl);
+		});
+	}
+
+	// Until the popup closes. A popup can open another one, so wrappers can be nested.
+	_wrapMethod(object, name, wrapper) {
+		const original = object?.[name];
+		if (typeof original !== "function") return;
+		const wasOwn = Object.hasOwn(object, name);
+		let active = true;
+		const wrapped = (...args) => active ? wrapper((...rest) => original.apply(object, rest), ...args) : original.apply(object, args);
+		object[name] = wrapped;
+		this._restores.push(() => {
+			active = false;
+			if (object[name] !== wrapped) return;
+			if (wasOwn) object[name] = original;
+			else delete object[name];
+		});
 	}
 
 	_isOnTop() {
 		const overlays = [...document.body.children].filter(el => el.matches(".modal-container, .menu") && !el.matches(".is-closing, .mod-native-alert"));
-		return overlays.length === 1 && overlays[0] === this.containerEl;
+		return overlays.at(-1) === this.containerEl;
 	}
 
 	_withEditingToolbar(chrome, message) {

@@ -31,7 +31,7 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Open the color palette in the window that contains the view.
 - Create desktop controls lazily on hover; show the pinned indicator immediately for pinned cards. Use the context menu for mobile actions.
 - Open a clicked card in a popup editor by default, without opening other tabs. On phones, open it in the current tab by default, and keep the popup setting for phones separate from the one for other devices.
-- Make the note in the popup Obsidian's active editor, so that editor commands, their hotkeys, find in note and the mobile editing toolbar act on it. Keep hotkeys for commands that act on tabs off while the popup is open. If Obsidian's internals change, the popup still opens and edits notes. While the on-screen keyboard is open, fit the popup above the keyboard and the toolbar, with the cursor in view.
+- Make the note in the popup Obsidian's active editor, so that editor commands, their hotkeys, find in note and the mobile editing toolbar act on it. Keep hotkeys for commands that act on tabs off while the popup is open. If Obsidian's internals change, the popup still opens and edits notes. While the on-screen keyboard is open, fit the popup above the keyboard and the toolbar, with the cursor in view. On phones, let the text reach the top and bottom edges of the popup, and do not let scrolling in it move the navigation of the tab behind.
 - Open a clicked card in the current tab when the popup setting is disabled, or in a new tab, split, or window according to Obsidian's modifier keys.
 - Trigger Obsidian hover previews for cards. By default they require the `Ctrl` / `Cmd` key.
 - Display a configurable title property, falling back to the file basename/name.
