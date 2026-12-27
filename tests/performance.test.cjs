@@ -60,7 +60,7 @@ function harness() {
     performance, console, setTimeout, clearTimeout, queueMicrotask, ResizeObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: fn => frames.push(fn), Image: class {},
   });
-  vm.runInContext(fs.readFileSync('main.js', 'utf8') + '\nglobalThis.API = { KeepGridView, KeepBasesViewPlugin, extractBodyMarkdownInfo, extractBodyMarkdown, lruSet, parseHexColor, hexToHsv, hsvToHex };', context);
+  vm.runInContext(fs.readFileSync('main.js', 'utf8') + '\nglobalThis.API = { KeepGridView, KeepBasesViewPlugin, extractBodyMarkdownInfo, extractBodyMarkdown, lruSet, parseHexColor, hexToHsv, hsvToHex, KeepEditModal };', context);
   const plugin = Object.assign(new context.API.KeepBasesViewPlugin(), {
     settings: {}, _views: new Set(), _cssGeneration: 0, _cardLayoutCache: new Map(), _previewSourceCache: new Map(),
     _imageDimensionCache: new Map(), _inFlightImageProbes: new Map(), _imageProbeQueue: [], _activeImageProbes: 0, _maxConcurrentImageProbes: 8,
@@ -239,7 +239,7 @@ test('fixed columns fill the width and drop columns in a narrow pane', () => {
 
 test('color codes are validated and survive the picker', () => {
   const h = harness();
-  const { parseHexColor, hexToHsv, hsvToHex } = h;
+  const { parseHexColor, hexToHsv, hsvToHex, KeepEditModal } = h;
   assert.equal(parseHexColor(' #E9E3D4 '), '#e9e3d4');
   assert.equal(parseHexColor('e9e3d4'), '#e9e3d4');
   for (const bad of ['', '#', '#fff', '#12345', '#1234567', '#gggggg', 'red', '##12345']) assert.equal(parseHexColor(bad), null);
@@ -929,4 +929,81 @@ test('deleting a card asks first, then follows the Obsidian trash setting', asyn
   assert.deepEqual(trashed, []);
   await modals[0].onConfirm();
   assert.deepEqual(trashed, ['note1.md']);
+});
+
+test('phones have their own popup setting, off by default', async () => {
+  const { h, view, cards, update } = liveView(3);
+  h.plugin.loadData = async () => ({ openInPopup: true });
+  await h.plugin.loadSettings();
+  await update();
+  let popups = 0, tabs = 0;
+  h.obsidian.Modal.prototype.scope = {};
+  h.obsidian.Modal.prototype.open = function () { popups++; };
+  view.app.workspace.getLeaf = () => ({ openFile() { tabs++; } });
+  const click = () => cards().get('note1.md').dispatchEvent(new h.window.MouseEvent('click', { bubbles: true }));
+  click();
+  assert.deepEqual([popups, tabs], [1, 0]);
+  h.obsidian.Platform.isPhone = true;
+  click();
+  assert.deepEqual([popups, tabs], [1, 1]);
+  h.plugin.settings.openInPopupOnPhone = true;
+  click();
+  assert.deepEqual([popups, tabs], [2, 1]);
+});
+
+function popupModal(app) {
+  const h = harness();
+  class Scope {
+    keys = [];
+    register(modifiers, key, func) { this.keys.push({ id: [...modifiers].sort().join() + key, func }); }
+    handleKey(event) {
+      const own = this.keys.find(k => k.id === event.id);
+      return own ? own.func(event) : this.parent?.handleKey(event);
+    }
+  }
+  h.obsidian.Modal.prototype.scope = new Scope();
+  const modal = new h.KeepEditModal(app, {}, {});
+  modal.app = app;
+  return { modal, Scope };
+}
+
+test('popup hotkeys run note commands, not commands for the tabs behind', () => {
+  const ran = [], done = new Set(['editor:b', 'x:custom']);
+  const list = [
+    { id: 'editor:a', editorCallback() {} }, { id: 'editor:b' }, { id: 'x:custom', editorCheckCallback() {} },
+    { id: 'workspace:close' }, { id: 'editor:save-file' },
+  ];
+  const keys = { 'editor:a': 'L', 'editor:b': 'l', 'x:custom': 'M', 'workspace:close': 'W', 'editor:save-file': 'S' };
+  const { modal } = popupModal({
+    commands: { commands: Object.fromEntries(list.map(c => [c.id, c])), executeCommandById: id => { ran.push(id); return done.has(id); } },
+    hotkeyManager: { getHotkeys: id => id === 'x:custom' ? [{ modifiers: ['Mod', 'Alt'], key: 'k' }] : undefined, getDefaultHotkeys: id => [{ modifiers: ['Mod'], key: keys[id] }] },
+  });
+  modal._registerHotkeys();
+  const press = (id, repeat) => modal.scope.handleKey({ id, repeat });
+  assert.equal(press('ModL'), false);
+  assert.deepEqual(ran, ['editor:a', 'editor:b']);
+  assert.equal(press('ModL', true), undefined);
+  assert.equal(press('Alt,Modk'), false);
+  for (const id of ['ModM', 'ModW', 'ModS']) assert.equal(press(id), undefined);
+  assert.deepEqual(ran, ['editor:a', 'editor:b', 'x:custom']);
+});
+
+test('popup keys go to an open find bar first, without reaching the tabs behind', () => {
+  const { modal, Scope } = popupModal({});
+  const ran = [], find = new Scope(), view = { scope: find };
+  find.parent = { handleKey: () => ran.push('behind') };
+  find.register([], 'Escape', () => { ran.push('close find'); view.scope = null; });
+  modal.scope.register([], 'Escape', () => { ran.push('close popup'); });
+  modal.leaf = { view };
+  modal.scope.handleKey({ id: 'ModW' });
+  assert.equal(modal.scope.handleKey({ id: 'Escape' }), false);
+  modal.scope.handleKey({ id: 'Escape' });
+  assert.deepEqual(ran, ['close find', 'close popup']);
+});
+
+test('the popup works without the internals that commands need', () => {
+  const { modal } = popupModal({ workspace: {} });
+  modal._registerHotkeys();
+  modal._setActiveEditor();
+  assert.deepEqual(modal.app.workspace, {});
 });

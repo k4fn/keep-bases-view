@@ -1749,7 +1749,7 @@ class KeepGridView extends obsidian.BasesView {
 			if (!this.app?.workspace) return;
 
 			const newLeaf = obsidian.Keymap.isModEvent(event);
-			if (!newLeaf && this.plugin?.settings?.openInPopup !== false) {
+			if (!newLeaf && this.plugin?.settings?.[popupSettingKey()] !== false) {
 				new KeepEditModal(this.app, file, this.plugin).open();
 			} else {
 				const leaf = this.app.workspace.getLeaf(newLeaf);
@@ -2391,12 +2391,43 @@ class ColorPickerModal extends obsidian.Modal {
 	}
 }
 
+// Settings may be synced between devices, so phones keep their own value.
+function popupSettingKey() {
+	return obsidian.Platform.isPhone ? "openInPopupOnPhone" : "openInPopup";
+}
+
+// Commands whose hotkeys work in the popup: those that act on the open note, plus the
+// command palette. Others, such as "Close tab", would act on the tabs behind the popup.
+// That includes "Save current file", and the popup saves on its own.
+const POPUP_COMMANDS = new Set(["command-palette:open", "insert-template", "insert-current-date", "insert-current-time"]);
+function isPopupCommand(command) {
+	return !!(command.editorCallback || command.editorCheckCallback)
+		|| /^(editor|markdown):(?!save-file$)/.test(command.id)
+		|| POPUP_COMMANDS.has(command.id);
+}
+
 class KeepEditModal extends obsidian.Modal {
 	constructor(app, file, plugin) {
 		super(app);
 		this.file = file;
 		this.plugin = plugin;
 		this.leaf = null;
+
+		// "Find in note" puts its keys, such as Escape and F3, in the view's scope, which
+		// Obsidian uses only for the active tab. Without its parent, that scope does not
+		// reach the hotkeys that act on the tabs behind the popup.
+		const { scope } = this, handleKey = scope.handleKey;
+		scope.handleKey = (event, context) => {
+			const viewScope = this.leaf?.view?.scope;
+			if (viewScope?.handleKey) {
+				viewScope.parent = null;
+				const result = viewScope.handleKey(event, context);
+				if (result !== undefined) return result;
+				// Older Obsidian versions return nothing when Escape closes the find bar.
+				if (this.leaf?.view?.scope !== viewScope) return false;
+			}
+			return handleKey.call(scope, event, context);
+		};
 	}
 
 	async onOpen() {
@@ -2410,7 +2441,14 @@ class KeepEditModal extends obsidian.Modal {
 			// Not from getLeaf(): that opens an empty tab when the current tab is pinned.
 			this.leaf = new obsidian.WorkspaceLeaf(this.app);
 			contentEl.appendChild(this.leaf.containerEl);
+			this._registerHotkeys();
 			await this.leaf.openFile(this.file);
+			if (!this.leaf) return; // Closed while the note was loading.
+			this._setActiveEditor();
+			// Opening another tab, or editing an embedded note, makes something else active.
+			this.leaf.containerEl.addEventListener("focusin", event => {
+				if (!event.target.closest?.(".internal-embed")) this._setActiveEditor();
+			});
 		} catch (err) {
 			console.error("[KeepBasesView] Failed to mount detached leaf:", err);
 			contentEl.createEl("p", { text: "Failed to load the standard editor." });
@@ -2419,10 +2457,45 @@ class KeepEditModal extends obsidian.Modal {
 
 	onClose() {
 		if (this.leaf) {
+			const { workspace } = this.app;
+			if (workspace._activeEditor === this.leaf.view) workspace._activeEditor = null;
 			this.leaf.detach();
 			this.leaf = null;
 		}
 		this.contentEl.empty();
+	}
+
+	// Editor commands and the mobile toolbar act on workspace.activeEditor. Its public
+	// setter ignores a MarkdownView, because Obsidian expects one to be in the active tab,
+	// but this one is outside the workspace. Without the private field they do nothing.
+	_setActiveEditor() {
+		const { workspace } = this.app, view = this.leaf?.view;
+		if ("_activeEditor" in workspace && view instanceof obsidian.MarkdownView) workspace._activeEditor = view;
+	}
+
+	// Obsidian turns all command hotkeys off while a modal is open.
+	_registerHotkeys() {
+		const { commands, hotkeyManager } = this.app;
+		if (!commands?.commands || !hotkeyManager?.getHotkeys || !hotkeyManager.getDefaultHotkeys) return;
+		// A scope runs only the first handler of a key, so commands sharing one go together.
+		const byKey = new Map();
+		for (const command of Object.values(commands.commands)) {
+			if (!isPopupCommand(command)) continue;
+			for (const { modifiers, key } of hotkeyManager.getHotkeys(command.id) || hotkeyManager.getDefaultHotkeys(command.id) || []) {
+				if (!key) continue;
+				const id = [...modifiers].sort().join() + " " + key.toLowerCase();
+				if (!byKey.has(id)) byKey.set(id, { modifiers, key, commands: [] });
+				byKey.get(id).commands.push(command);
+			}
+		}
+		for (const { modifiers, key, commands: candidates } of byKey.values()) {
+			this.scope.register(modifiers, key, event => {
+				for (const command of candidates) {
+					if (event.repeat && !command.repeatable) continue;
+					if (commands.executeCommandById(command.id)) return false;
+				}
+			});
+		}
 	}
 }
 
@@ -2450,11 +2523,13 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 
 		new obsidian.Setting(containerEl)
 			.setName("Open in popup")
-			.setDesc("Open cards in a Google Keep-like popup modal for quick editing.")
+			.setDesc(`Open cards in a Google Keep-like popup modal for quick editing. ${obsidian.Platform.isPhone
+				? "This applies to phones only."
+				: "Phones have their own setting, which is off by default."}`)
 			.addToggle(toggle => toggle
-				.setValue(this.plugin.settings.openInPopup !== false)
+				.setValue(this.plugin.settings[popupSettingKey()] !== false)
 				.onChange(async value => {
-					this.plugin.settings.openInPopup = value;
+					this.plugin.settings[popupSettingKey()] = value;
 					await this.plugin.saveSettings();
 				}));
 
@@ -2779,7 +2854,7 @@ class KeepBasesViewPlugin extends obsidian.Plugin {
 	async loadSettings() {
 		this.settings = Object.assign(
 			{},
-			{ specificBaseFilePath: "", openInPopup: true, popupWidth: 800, enablePerformanceLogging: false, enableAnimation: true, mobileEvenColumns: false, keepChecklists: false },
+			{ specificBaseFilePath: "", openInPopup: true, openInPopupOnPhone: false, popupWidth: 800, enablePerformanceLogging: false, enableAnimation: true, mobileEvenColumns: false, keepChecklists: false },
 			await this.loadData()
 		);
 	}
