@@ -1262,7 +1262,7 @@ body.has-native-chrome:has(> .modal-container:not(.is-closing) > .kg-edit-modal.
 /* On phones Obsidian leaves room for its header above and below the note. Let the text
    reach both edges of the popup. The title starts beside the close button; without a
    title, the note starts below the button. */
-.is-phone .kg-edit-modal:has(.workspace-leaf-content[data-type="markdown"]) > .modal-header {
+.is-phone .kg-edit-modal > .modal-header {
 	display: none;
 }
 .is-phone .kg-edit-modal .workspace-leaf-content > .view-content {
@@ -1276,6 +1276,22 @@ body.has-native-chrome:has(> .modal-container:not(.is-closing) > .kg-edit-modal.
 }
 .is-phone .kg-edit-modal .workspace-leaf-content.show-inline-title .inline-title {
 	padding-inline-end: 52px;
+}
+
+/* A .base file has its toolbar beside the close button, and room for two columns. */
+.is-phone .kg-edit-modal .workspace-leaf-content[data-type="bases"] {
+	--bases-header-padding-end: 60px;
+}
+.is-phone .kg-edit-modal .workspace-leaf-content[data-type="bases"] > .view-content {
+	padding-top: 12px;
+}
+.is-phone .kg-edit-modal .workspace-leaf-content[data-type="bases"] .view-content > .kg-container,
+.is-phone .kg-edit-modal .workspace-leaf-content[data-type="bases"] .view-content > .bases-view {
+	padding-inline: 6px;
+}
+/* The title of the tab behind would stick out above the popup. */
+body.is-phone:has(> .modal-container > .kg-edit-modal) .mod-root .view-header-title-container {
+	visibility: hidden;
 }
 
 /* While typing on mobile, fit the popup above the on-screen keyboard and the toolbar,

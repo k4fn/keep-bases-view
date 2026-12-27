@@ -2447,6 +2447,7 @@ class KeepEditModal extends obsidian.Modal {
 			this._registerHotkeys();
 			this._keepNativeToolbar();
 			this._keepNavigationStill();
+			this._startAtTop();
 			await this.leaf.openFile(this.file);
 			if (!this.leaf) return; // Closed while the note was loading.
 			this._setActiveEditor();
@@ -2513,6 +2514,18 @@ class KeepEditModal extends obsidian.Modal {
 		this._wrapMethod(this.app.mobileNavbar, "onScroll", (onScroll, scrollEl) => {
 			if (!this.contentEl.contains(scrollEl)) return onScroll(scrollEl);
 		});
+	}
+
+	// Obsidian can scroll a note past the space for the close button while opening it, so
+	// that the first line ends up under the button. Undo that until the first input.
+	_startAtTop() {
+		if (!obsidian.Platform.isPhone) return;
+		const input = new AbortController(), { signal } = input;
+		this.leaf.containerEl.addEventListener("scroll", ({ target }) => {
+			if (target.scrollTop > 0 && target.matches(".cm-scroller, .markdown-preview-view")) target.scrollTop = 0;
+		}, { capture: true, signal });
+		for (const type of ["pointerdown", "touchstart", "wheel", "keydown"]) window.addEventListener(type, () => input.abort(), { capture: true, passive: true, signal });
+		this._restores.push(() => input.abort());
 	}
 
 	// Until the popup closes. A popup can open another one, so wrappers can be nested.
