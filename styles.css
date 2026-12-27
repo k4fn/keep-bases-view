@@ -1253,6 +1253,12 @@ body.is-mobile .kg-container {
 	display: none;
 }
 
+/* On Android phones and iPhones, Obsidian draws the editing toolbar natively, hides its own one,
+   and takes the native one away while any modal is open. Show Obsidian's own instead. */
+body.has-native-chrome:has(> .modal-container:not(.is-closing) > .kg-edit-modal) .mobile-toolbar {
+	visibility: visible;
+}
+
 /* ── Override Obsidian's "Readable Line Length" inside the modal ── */
 .modal.kg-edit-modal {
 	--file-line-width: 100%;
