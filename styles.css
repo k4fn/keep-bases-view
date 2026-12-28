@@ -1248,13 +1248,14 @@ body.is-mobile .kg-container {
 }
 
 /* Put the close button in one row with the buttons of the note header, or of the .base
-   toolbar if the header is turned off, and keep its corner free. */
+   toolbar if the header is turned off, as far from the last one as they are from each
+   other. */
 .kg-edit-modal {
-	--kg-close-space: 48px;
+	--kg-close-space: 38px;
 	--kg-header-height: var(--header-height);
 }
 .is-mobile .kg-edit-modal {
-	--kg-close-space: 56px;
+	--kg-close-space: 48px;
 	--kg-header-height: var(--view-header-height, var(--header-height));
 }
 .kg-edit-modal > .modal-header {
@@ -1264,6 +1265,14 @@ body:not(.is-phone) .kg-edit-modal > :is(.modal-header-button, .modal-close-butt
 	top: calc(var(--kg-header-height) / 2);
 	transform: translateY(-50%);
 	z-index: var(--layer-modal);
+}
+body:not(.is-mobile) .kg-edit-modal > :is(.modal-header-button, .modal-close-button) {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	inset-inline-end: 10px;
 }
 body:not(.is-phone) .kg-edit-modal .view-header {
 	padding-inline-end: var(--kg-close-space);
