@@ -362,6 +362,7 @@ class KeepGridView extends obsidian.BasesView {
 	constructor(controller, scrollEl, plugin) {
 		super(controller);
 		this._controller = controller;
+		openNewItemsInPopup(this.app ?? plugin?.app, plugin, controller);
 		this.plugin = plugin;
 		this.type = KEEP_VIEW_TYPE;
 		this.hoverPopover = null;
@@ -390,6 +391,8 @@ class KeepGridView extends obsidian.BasesView {
 			const handler = event => {
 				const card = event.target.closest?.(".kg-card");
 				if (!card || !this._contentEl.contains(card)) return;
+				// A card in a .base preview belongs to the view in there, which handles it already.
+				if (card.closest(".kg-container") !== this._scrollEl) return;
 				if (type === "mouseover" && this._scrolling) return;
 				if (type === "mouseover") card._kgEnsureButtons?.();
 				const action = type === "click" ? event.target.closest?.("[data-kg-action]") : null;
@@ -1749,7 +1752,7 @@ class KeepGridView extends obsidian.BasesView {
 			if (!this.app?.workspace) return;
 
 			const newLeaf = obsidian.Keymap.isModEvent(event);
-			if (!newLeaf && this.plugin?.settings?.openInPopup !== false) {
+			if (!newLeaf && this.plugin?.settings?.[popupSettingKey()] !== false) {
 				new KeepEditModal(this.app, file, this.plugin).open();
 			} else {
 				const leaf = this.app.workspace.getLeaf(newLeaf);
@@ -2391,12 +2394,66 @@ class ColorPickerModal extends obsidian.Modal {
 	}
 }
 
+// Settings may be synced between devices, so phones keep their own value.
+function popupSettingKey() {
+	return obsidian.Platform.isPhone ? "openInPopupOnPhone" : "openInPopup";
+}
+
+// Commands whose hotkeys work in the popup: those that act on the open note, plus the
+// command palette. Others, such as "Close tab", would act on the tabs behind the popup.
+// That includes "Save current file", and the popup saves on its own.
+const POPUP_COMMANDS = new Set(["command-palette:open", "insert-template", "insert-current-date", "insert-current-time"]);
+function isPopupCommand(command) {
+	return !!(command.editorCallback || command.editorCheckCallback)
+		|| /^(editor|markdown):(?!save-file$)/.test(command.id)
+		|| POPUP_COMMANDS.has(command.id);
+}
+
+// The "+" of a base opens the new note in a new tab on phones, and in a small popover
+// elsewhere. Both are hidden behind the popup when the base is in one, so open the note
+// in a popup there.
+function openNewItemsInPopup(app, plugin, controller) {
+	const menu = controller?.newItemMenu;
+	if (!menu?.containerEl || typeof menu.open !== "function" || !app?.workspace || menu.app !== app) return;
+	const { workspace } = app, { open } = menu;
+	const isInPopup = () => !!menu.containerEl.closest(".kg-edit-modal");
+	const openPopup = (file, eState = { rename: "all" }) => new KeepEditModal(app, file, plugin, { eState }).open();
+	// The menu gets its own view of the app, so that nothing else is affected.
+	const getLeaf = (...args) => isInPopup() ? { openFile: async (file, state) => openPopup(file, state?.eState) } : workspace.getLeaf(...args);
+	menu.app = Object.create(app, { workspace: { value: Object.create(workspace, { getLeaf: { value: getLeaf } }) } });
+	menu.open = async (...args) => {
+		await open.apply(menu, args);
+		const file = menu.newlyCreatedFile;
+		if (!file || !isInPopup()) return;
+		menu.close();
+		openPopup(file);
+	};
+}
+
 class KeepEditModal extends obsidian.Modal {
-	constructor(app, file, plugin) {
+	constructor(app, file, plugin, openState) {
 		super(app);
 		this.file = file;
 		this.plugin = plugin;
+		this.openState = openState;
 		this.leaf = null;
+		this._restores = [];
+
+		// "Find in note" puts its keys, such as Escape and F3, in the view's scope, which
+		// Obsidian uses only for the active tab. Without its parent, that scope does not
+		// reach the hotkeys that act on the tabs behind the popup.
+		const { scope } = this, handleKey = scope.handleKey;
+		scope.handleKey = (event, context) => {
+			const viewScope = this.leaf?.view?.scope;
+			if (viewScope?.handleKey) {
+				viewScope.parent = null;
+				const result = viewScope.handleKey(event, context);
+				if (result !== undefined) return result;
+				// Older Obsidian versions return nothing when Escape closes the find bar.
+				if (this.leaf?.view?.scope !== viewScope) return false;
+			}
+			return handleKey.call(scope, event, context);
+		};
 	}
 
 	async onOpen() {
@@ -2410,7 +2467,20 @@ class KeepEditModal extends obsidian.Modal {
 			// Not from getLeaf(): that opens an empty tab when the current tab is pinned.
 			this.leaf = new obsidian.WorkspaceLeaf(this.app);
 			contentEl.appendChild(this.leaf.containerEl);
-			await this.leaf.openFile(this.file);
+			this._registerHotkeys();
+			this._keepNativeToolbar();
+			this._showToolbarForHeader();
+			this._keepNavigationStill();
+			this._startAtTop();
+			await this.leaf.openFile(this.file, this.openState);
+			if (!this.leaf) return; // Closed while the note was loading.
+			openNewItemsInPopup(this.app, this.plugin, this.leaf.view?.controller);
+			this._setActiveEditor();
+			// Opening another tab, or editing an embedded note, makes something else active.
+			this.leaf.containerEl.addEventListener("focusin", event => {
+				if (!event.target.closest?.(".internal-embed")) this._setActiveEditor();
+			});
+			this._keepCursorVisible();
 		} catch (err) {
 			console.error("[KeepBasesView] Failed to mount detached leaf:", err);
 			contentEl.createEl("p", { text: "Failed to load the standard editor." });
@@ -2418,11 +2488,155 @@ class KeepEditModal extends obsidian.Modal {
 	}
 
 	onClose() {
+		this._resizeObserver?.disconnect();
+		for (const restore of this._restores.splice(0)) restore();
 		if (this.leaf) {
+			const { workspace } = this.app;
+			if (workspace._activeEditor === this.leaf.view) {
+				// The note in the popup that this one was opened from, if any.
+				workspace._activeEditor = this._previousEditor?.containerEl?.isConnected ? this._previousEditor : null;
+			}
 			this.leaf.detach();
 			this.leaf = null;
 		}
 		this.contentEl.empty();
+	}
+
+	// Editor commands and the mobile toolbar act on workspace.activeEditor. Its public
+	// setter ignores a MarkdownView, because Obsidian expects one to be in the active tab,
+	// but this one is outside the workspace. Without the private field they do nothing.
+	_setActiveEditor() {
+		const { workspace } = this.app, view = this.leaf?.view;
+		if (!("_activeEditor" in workspace) || !(view instanceof obsidian.MarkdownView)) return;
+		if (this._previousEditor === undefined) this._previousEditor = workspace._activeEditor;
+		workspace._activeEditor = view;
+	}
+
+	// On Android phones and iPhones the app draws the editing toolbar natively from messages
+	// that Obsidian sends, and those leave it out while any modal is open. Put it back while
+	// the popup is on top. If that is not possible, styles.css shows Obsidian's own toolbar.
+	_keepNativeToolbar() {
+		const chrome = this.app.nativeChrome;
+		if (!chrome) return;
+		if (typeof chrome.send !== "function" || typeof chrome.getToolbar !== "function"
+			|| (obsidian.Platform.isAndroidApp && typeof chrome.getAndroidEditingToolbar !== "function")) {
+			this.modalEl.addClass("kg-web-toolbar");
+			return;
+		}
+		this._wrapMethod(chrome, "send", (send, message) => {
+			try {
+				if (this._isOnTop()) message = this._withEditingToolbar(chrome, message);
+			} catch (err) {
+				console.error("[KeepBasesView] Failed to keep the editing toolbar:", err);
+			}
+			return send(message);
+		});
+	}
+
+	// Scrolling a note on a phone hides or shows the status bar and the header of the tab.
+	// Behind the popup, that makes the tab's title slide in and out.
+	_keepNavigationStill() {
+		this._wrapMethod(this.app.mobileNavbar, "onScroll", (onScroll, scrollEl) => {
+			if (!this.contentEl.contains(scrollEl)) return onScroll(scrollEl);
+		});
+	}
+
+	// Obsidian can scroll a note past the space for the close button while opening it, so
+	// that the first line ends up under the button. Undo that until the first input.
+	_startAtTop() {
+		if (!obsidian.Platform.isPhone) return;
+		const input = new AbortController(), { signal } = input;
+		this.leaf.containerEl.addEventListener("scroll", ({ target }) => {
+			if (target.scrollTop > 0 && target.matches(".cm-scroller, .markdown-preview-view")) target.scrollTop = 0;
+		}, { capture: true, signal });
+		for (const type of ["pointerdown", "touchstart", "wheel", "keydown"]) window.addEventListener(type, () => input.abort(), { capture: true, passive: true, signal });
+		this._restores.push(() => input.abort());
+	}
+
+	// Until the popup closes. A popup can open another one, so wrappers can be nested.
+	_wrapMethod(object, name, wrapper) {
+		const original = object?.[name];
+		if (typeof original !== "function") return;
+		const wasOwn = Object.hasOwn(object, name);
+		let active = true;
+		const wrapped = (...args) => active ? wrapper((...rest) => original.apply(object, rest), ...args) : original.apply(object, args);
+		object[name] = wrapped;
+		this._restores.push(() => {
+			active = false;
+			if (object[name] !== wrapped) return;
+			if (wasOwn) object[name] = original;
+			else delete object[name];
+		});
+	}
+
+	// While the title or a property is edited, the native toolbar shows undo and other buttons
+	// for them. Obsidian looks for those fields only in the active tab.
+	_showToolbarForHeader() {
+		const { mobileToolbar, nativeChrome } = this.app;
+		const getField = () => {
+			const view = this.leaf?.view, el = document.activeElement;
+			if (!(view instanceof obsidian.MarkdownView) || !nativeChrome?.isShown?.() || !this._isOnTop()) return null;
+			if (!el?.isContentEditable && !el?.matches('textarea, input:is(:not([type]), [type="text"], [type="number"])')) return null;
+			return view.inlineTitleEl?.contains(el) || view.metadataEditor?.containerEl?.contains(el) ? el : null;
+		};
+		this._wrapMethod(mobileToolbar, "getNoteHeaderField", original => original() ?? getField());
+		this._wrapMethod(mobileToolbar, "getNoteTitleView", original => {
+			const field = getField();
+			return field && field === this.leaf.view.inlineTitleEl ? this.leaf.view : original();
+		});
+	}
+
+	_isOnTop() {
+		const overlays = [...document.body.children].filter(el => el.matches(".modal-container, .menu") && !el.matches(".is-closing, .mod-native-alert"));
+		return overlays.at(-1) === this.containerEl;
+	}
+
+	_withEditingToolbar(chrome, message) {
+		if (message.bars) { // Android
+			const editing = chrome.getAndroidEditingToolbar(false);
+			// The dimming and the touch block for modals cover all native bars, so lift them
+			// for the editing toolbar and leave out the header, which would show over the popup.
+			return editing ? { ...message, bars: { ...message.bars, editing, header: null, dim: null, interactive: true } } : message;
+		}
+		if ("toolbar" in message) return { ...message, toolbar: chrome.getToolbar(false) };
+		return message;
+	}
+
+	// The popup shrinks when the on-screen keyboard opens, which can hide the tapped line.
+	_keepCursorVisible() {
+		if (!obsidian.Platform.isMobile) return;
+		let height = 0;
+		this._resizeObserver = new ResizeObserver(([{ contentRect }]) => {
+			const editor = this.leaf?.view?.editor, shrunk = contentRect.height < height;
+			height = contentRect.height;
+			if (shrunk && editor?.hasFocus()) editor.scrollIntoView({ from: editor.getCursor("head"), to: editor.getCursor("head") });
+		});
+		this._resizeObserver.observe(this.leaf.containerEl);
+	}
+
+	// Obsidian turns all command hotkeys off while a modal is open.
+	_registerHotkeys() {
+		const { commands, hotkeyManager } = this.app;
+		if (!commands?.commands || !hotkeyManager?.getHotkeys || !hotkeyManager.getDefaultHotkeys) return;
+		// A scope runs only the first handler of a key, so commands sharing one go together.
+		const byKey = new Map();
+		for (const command of Object.values(commands.commands)) {
+			if (!isPopupCommand(command)) continue;
+			for (const { modifiers, key } of hotkeyManager.getHotkeys(command.id) || hotkeyManager.getDefaultHotkeys(command.id) || []) {
+				if (!key) continue;
+				const id = [...modifiers].sort().join() + " " + key.toLowerCase();
+				if (!byKey.has(id)) byKey.set(id, { modifiers, key, commands: [] });
+				byKey.get(id).commands.push(command);
+			}
+		}
+		for (const { modifiers, key, commands: candidates } of byKey.values()) {
+			this.scope.register(modifiers, key, event => {
+				for (const command of candidates) {
+					if (event.repeat && !command.repeatable) continue;
+					if (commands.executeCommandById(command.id)) return false;
+				}
+			});
+		}
 	}
 }
 
@@ -2450,11 +2664,13 @@ class KeepBasesViewSettingTab extends obsidian.PluginSettingTab {
 
 		new obsidian.Setting(containerEl)
 			.setName("Open in popup")
-			.setDesc("Open cards in a Google Keep-like popup modal for quick editing.")
+			.setDesc(`Open cards in a Google Keep-like popup modal for quick editing. ${obsidian.Platform.isPhone
+				? "This applies to phones only."
+				: "Phones have their own setting, which is off by default."}`)
 			.addToggle(toggle => toggle
-				.setValue(this.plugin.settings.openInPopup !== false)
+				.setValue(this.plugin.settings[popupSettingKey()] !== false)
 				.onChange(async value => {
-					this.plugin.settings.openInPopup = value;
+					this.plugin.settings[popupSettingKey()] = value;
 					await this.plugin.saveSettings();
 				}));
 
@@ -2779,7 +2995,7 @@ class KeepBasesViewPlugin extends obsidian.Plugin {
 	async loadSettings() {
 		this.settings = Object.assign(
 			{},
-			{ specificBaseFilePath: "", openInPopup: true, popupWidth: 800, enablePerformanceLogging: false, enableAnimation: true, mobileEvenColumns: false, keepChecklists: false },
+			{ specificBaseFilePath: "", openInPopup: true, openInPopupOnPhone: false, popupWidth: 800, enablePerformanceLogging: false, enableAnimation: true, mobileEvenColumns: false, keepChecklists: false },
 			await this.loadData()
 		);
 	}

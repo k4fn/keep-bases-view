@@ -30,7 +30,8 @@ The plugin is optimized for large `.base` result sets by using a fixed-width vir
 - Show a notice when a note's properties cannot be changed, for example because they are not valid YAML.
 - Open the color palette in the window that contains the view.
 - Create desktop controls lazily on hover; show the pinned indicator immediately for pinned cards. Use the context menu for mobile actions.
-- Open a clicked card in a popup editor by default, without opening other tabs.
+- Open a clicked card in a popup editor by default, without opening other tabs. On phones, open it in the current tab by default, and keep the popup setting for phones separate from the one for other devices.
+- Make the note in the popup Obsidian's active editor, so that editor commands, their hotkeys, find in note and the mobile editing toolbar act on it. Keep hotkeys for commands that act on tabs off while the popup is open. If Obsidian's internals change, the popup still opens and edits notes. While the on-screen keyboard is open, fit the popup above the keyboard and the toolbar, with the cursor in view. On phones, let the text reach the top and bottom edges of the popup, and do not let scrolling in it move the navigation of the tab behind. Notes created with the "+" of a base inside a popup open in a popup too, with the title selected.
 - Open a clicked card in the current tab when the popup setting is disabled, or in a new tab, split, or window according to Obsidian's modifier keys.
 - Trigger Obsidian hover previews for cards. By default they require the `Ctrl` / `Cmd` key.
 - Display a configurable title property, falling back to the file basename/name.
@@ -75,7 +76,7 @@ View options are stored per Bases view.
 | Card preview max height | 320 px | 120–800 px |
 | `.base` embed fixed height | 150 px | 80–500 px |
 
-Plugin settings apply across views: specific `.base` path (empty by default), open in popup (enabled), popup max width (800 px), Keep-style checklists (disabled), card move animation (enabled), columns in portrait and landscape (based on card width, or two on mobile if the former mobile even two-column layout was enabled), performance logging (disabled), and color palette (default).
+Plugin settings apply across views: specific `.base` path (empty by default), open in popup (enabled; on phones a separate value, disabled), popup max width (800 px), Keep-style checklists (disabled), card move animation (enabled), columns in portrait and landscape (based on card width, or two on mobile if the former mobile even two-column layout was enabled), performance logging (disabled), and color palette (default).
 
 ## Virtual Masonry Requirements
 

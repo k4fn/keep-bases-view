@@ -49,7 +49,7 @@ Configure these from the Bases view options menu:
 Open **Settings > Community Plugins > Keep Bases View**:
 
 - **Specific .base file path** - Path used by the `Open specific .base file` command.
-- **Open in popup** - Open cards in the popup editor by default.
+- **Open in popup** - Open cards in the popup editor. Enabled by default, except on phones, which have their own setting.
 - **Popup max width (px)** - Maximum width of the edit popup. Default is `800`.
 - **Keep-style checklists on cards** - Cards show a checklist's unchecked items first. Checked items follow under "N Completed items", below greyed copies of their unchecked parents; on phones they are left out. Disabled by default.
 - **Card move animation** - Slide cards to their new positions when a window or sidebar resize changes the layout. Enabled by default.
@@ -63,6 +63,8 @@ Open **Settings > Community Plugins > Keep Bases View**:
 ## Card Actions
 
 Click a card to open it in the popup editor. With **Open in popup** disabled, it opens in the current tab instead. Hold `Ctrl` (`Cmd` on macOS) while clicking to open it in a new tab.
+
+In the popup, editor commands, their hotkeys, the command palette and the mobile editing toolbar work as in a tab. Hotkeys that act on tabs, such as closing one, stay off while the popup is open.
 
 To see Obsidian's page preview, hold `Ctrl` / `Cmd` while hovering over a card. This needs the **Page preview** core plugin.
 

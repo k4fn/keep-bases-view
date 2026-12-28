@@ -60,7 +60,7 @@ function harness() {
     performance, console, setTimeout, clearTimeout, queueMicrotask, ResizeObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: fn => frames.push(fn), Image: class {},
   });
-  vm.runInContext(fs.readFileSync('main.js', 'utf8') + '\nglobalThis.API = { KeepGridView, KeepBasesViewPlugin, extractBodyMarkdownInfo, extractBodyMarkdown, lruSet, parseHexColor, hexToHsv, hsvToHex };', context);
+  vm.runInContext(fs.readFileSync('main.js', 'utf8') + '\nglobalThis.API = { KeepGridView, KeepBasesViewPlugin, extractBodyMarkdownInfo, extractBodyMarkdown, lruSet, parseHexColor, hexToHsv, hsvToHex, KeepEditModal, openNewItemsInPopup };', context);
   const plugin = Object.assign(new context.API.KeepBasesViewPlugin(), {
     settings: {}, _views: new Set(), _cssGeneration: 0, _cardLayoutCache: new Map(), _previewSourceCache: new Map(),
     _imageDimensionCache: new Map(), _inFlightImageProbes: new Map(), _imageProbeQueue: [], _activeImageProbes: 0, _maxConcurrentImageProbes: 8,
@@ -239,7 +239,7 @@ test('fixed columns fill the width and drop columns in a narrow pane', () => {
 
 test('color codes are validated and survive the picker', () => {
   const h = harness();
-  const { parseHexColor, hexToHsv, hsvToHex } = h;
+  const { parseHexColor, hexToHsv, hsvToHex, KeepEditModal, openNewItemsInPopup } = h;
   assert.equal(parseHexColor(' #E9E3D4 '), '#e9e3d4');
   assert.equal(parseHexColor('e9e3d4'), '#e9e3d4');
   for (const bad of ['', '#', '#fff', '#12345', '#1234567', '#gggggg', 'red', '##12345']) assert.equal(parseHexColor(bad), null);
@@ -929,4 +929,197 @@ test('deleting a card asks first, then follows the Obsidian trash setting', asyn
   assert.deepEqual(trashed, []);
   await modals[0].onConfirm();
   assert.deepEqual(trashed, ['note1.md']);
+});
+
+test('phones have their own popup setting, off by default', async () => {
+  const { h, view, cards, update } = liveView(3);
+  h.plugin.loadData = async () => ({ openInPopup: true });
+  await h.plugin.loadSettings();
+  await update();
+  let popups = 0, tabs = 0;
+  h.obsidian.Modal.prototype.scope = {};
+  h.obsidian.Modal.prototype.open = function () { popups++; };
+  view.app.workspace.getLeaf = () => ({ openFile() { tabs++; } });
+  const click = () => cards().get('note1.md').dispatchEvent(new h.window.MouseEvent('click', { bubbles: true }));
+  click();
+  assert.deepEqual([popups, tabs], [1, 0]);
+  h.obsidian.Platform.isPhone = true;
+  click();
+  assert.deepEqual([popups, tabs], [1, 1]);
+  h.plugin.settings.openInPopupOnPhone = true;
+  click();
+  assert.deepEqual([popups, tabs], [2, 1]);
+});
+
+function popupModal(app) {
+  const h = harness();
+  class Scope {
+    keys = [];
+    register(modifiers, key, func) { this.keys.push({ id: [...modifiers].sort().join() + key, func }); }
+    handleKey(event) {
+      const own = this.keys.find(k => k.id === event.id);
+      return own ? own.func(event) : this.parent?.handleKey(event);
+    }
+  }
+  h.obsidian.Modal.prototype.scope = new Scope();
+  const modal = new h.KeepEditModal(app, {}, {});
+  modal.app = app;
+  modal._obsidian = h.obsidian;
+  return { modal, Scope, document: h.window.document };
+}
+
+test('popup hotkeys run note commands, not commands for the tabs behind', () => {
+  const ran = [], done = new Set(['editor:b', 'x:custom']);
+  const list = [
+    { id: 'editor:a', editorCallback() {} }, { id: 'editor:b' }, { id: 'x:custom', editorCheckCallback() {} },
+    { id: 'workspace:close' }, { id: 'editor:save-file' },
+  ];
+  const keys = { 'editor:a': 'L', 'editor:b': 'l', 'x:custom': 'M', 'workspace:close': 'W', 'editor:save-file': 'S' };
+  const { modal } = popupModal({
+    commands: { commands: Object.fromEntries(list.map(c => [c.id, c])), executeCommandById: id => { ran.push(id); return done.has(id); } },
+    hotkeyManager: { getHotkeys: id => id === 'x:custom' ? [{ modifiers: ['Mod', 'Alt'], key: 'k' }] : undefined, getDefaultHotkeys: id => [{ modifiers: ['Mod'], key: keys[id] }] },
+  });
+  modal._registerHotkeys();
+  const press = (id, repeat) => modal.scope.handleKey({ id, repeat });
+  assert.equal(press('ModL'), false);
+  assert.deepEqual(ran, ['editor:a', 'editor:b']);
+  assert.equal(press('ModL', true), undefined);
+  assert.equal(press('Alt,Modk'), false);
+  for (const id of ['ModM', 'ModW', 'ModS']) assert.equal(press(id), undefined);
+  assert.deepEqual(ran, ['editor:a', 'editor:b', 'x:custom']);
+});
+
+test('popup keys go to an open find bar first, without reaching the tabs behind', () => {
+  const { modal, Scope } = popupModal({});
+  const ran = [], find = new Scope(), view = { scope: find };
+  find.parent = { handleKey: () => ran.push('behind') };
+  find.register([], 'Escape', () => { ran.push('close find'); view.scope = null; });
+  modal.scope.register([], 'Escape', () => { ran.push('close popup'); });
+  modal.leaf = { view };
+  modal.scope.handleKey({ id: 'ModW' });
+  assert.equal(modal.scope.handleKey({ id: 'Escape' }), false);
+  modal.scope.handleKey({ id: 'Escape' });
+  assert.deepEqual(ran, ['close find', 'close popup']);
+});
+
+test('the popup works without the internals that commands need', () => {
+  const { modal } = popupModal({ workspace: {} });
+  modal._registerHotkeys();
+  modal._setActiveEditor();
+  assert.deepEqual(modal.app.workspace, {});
+});
+
+test('the native editing toolbar stays while the popup is on top, and only then', () => {
+  const sent = [], proto = {
+    send(message) { sent.push(message); },
+    getToolbar: hidden => ({ hidden }), getAndroidEditingToolbar: hidden => hidden ? null : { items: [1] },
+  };
+  const nativeChrome = Object.create(proto);
+  const { modal, document } = popupModal({ nativeChrome });
+  const container = className => Object.assign(document.createElement('div'), { className });
+  modal.containerEl = container('modal-container');
+  document.body.append(modal.containerEl);
+  modal._keepNativeToolbar();
+  const android = { bars: { editing: null, header: {}, dim: [0], interactive: false, toolbar: { hidden: true } } };
+  nativeChrome.send(android);
+  assert.deepEqual({ ...sent.pop().bars }, { editing: { items: [1] }, header: null, dim: null, interactive: true, toolbar: { hidden: true } });
+  nativeChrome.send({ groups: [], toolbar: { hidden: true } });
+  assert.equal(sent.pop().toolbar.hidden, false);
+
+  const palette = container('modal-container');
+  document.body.append(palette);
+  nativeChrome.send(android);
+  assert.equal(sent.pop(), android);
+  palette.className += ' is-closing';
+  nativeChrome.send(android);
+  assert.notEqual(sent.pop(), android);
+
+  // A popup opened from this one takes over, and gives the toolbar back when it closes.
+  const inner = popupModal({ nativeChrome }).modal;
+  inner.containerEl = container('modal-container');
+  document.body.append(inner.containerEl);
+  inner._isOnTop = () => document.body.lastElementChild === inner.containerEl;
+  inner._keepNativeToolbar();
+  nativeChrome.send(android);
+  assert.equal(sent.pop().bars.interactive, true);
+  inner._restores[0]();
+  inner.containerEl.remove();
+  nativeChrome.send(android);
+  assert.equal(sent.pop().bars.interactive, true);
+
+  modal._restores[0]();
+  assert.equal(Object.hasOwn(nativeChrome, 'send'), false);
+});
+
+test('scrolling in the popup does not move the navigation of the tab behind', () => {
+  const scrolled = [], mobileNavbar = { onScroll(el) { scrolled.push(el); } }, { onScroll } = mobileNavbar;
+  const { modal, document } = popupModal({ mobileNavbar });
+  modal.contentEl = document.createElement('div');
+  const inside = modal.contentEl.appendChild(document.createElement('div')), outside = document.createElement('div');
+  modal._keepNavigationStill();
+  mobileNavbar.onScroll(inside);
+  mobileNavbar.onScroll(outside);
+  assert.deepEqual(scrolled, [outside]);
+  modal._restores[0]();
+  assert.equal(mobileNavbar.onScroll, onScroll);
+});
+
+test('a card inside a .base preview is left to the view in there', async () => {
+  const { h, cards, update } = liveView(3);
+  await update();
+  const container = cards().get('note1.md').appendChild(h.window.document.createElement('div'));
+  container.className = 'kg-container';
+  const nested = container.appendChild(h.window.document.createElement('div'));
+  nested.className = 'kg-card';
+  let handled = 0;
+  nested._kgHandlers = { click() { handled++; } };
+  nested.dispatchEvent(new h.window.MouseEvent('click', { bubbles: true }));
+  assert.equal(handled, 0);
+});
+
+test('"+" opens the new note in a popup only when the base is in a popup', async () => {
+  const h = harness(), popups = [], tabs = [], file = {};
+  h.obsidian.Modal.prototype.scope = {};
+  h.obsidian.Modal.prototype.open = function () { popups.push(this.openState.eState.rename); };
+  const app = { workspace: { getLeaf: () => ({ openFile: f => tabs.push(f) }) } };
+  const menu = {
+    app, containerEl: h.window.document.createElement('div'), isPhone: true, closed: 0,
+    async open() {
+      if (this.isPhone) this.app.workspace.getLeaf('tab').openFile(file, { eState: { rename: 'all' } });
+      else this.newlyCreatedFile = file;
+    },
+    close() { this.closed++; this.newlyCreatedFile = null; },
+  };
+  h.openNewItemsInPopup(app, {}, { newItemMenu: menu });
+  h.openNewItemsInPopup(app, {}, { newItemMenu: menu });
+  await menu.open();
+  assert.deepEqual([popups.length, tabs.length], [0, 1]);
+  const popup = h.window.document.createElement('div');
+  popup.className = 'kg-edit-modal';
+  popup.append(menu.containerEl);
+  await menu.open();
+  assert.deepEqual([popups, tabs.length], [['all'], 1]);
+  menu.isPhone = false;
+  await menu.open();
+  assert.deepEqual([popups.length, menu.closed], [2, 1]);
+  menu.containerEl.remove();
+  await menu.open();
+  assert.deepEqual([popups.length, menu.closed], [2, 1]);
+});
+
+test('the toolbar finds the title being edited in the popup', () => {
+  const mobileToolbar = { getNoteHeaderField: () => null, getNoteTitleView: () => null };
+  const { modal, document } = popupModal({ mobileToolbar, nativeChrome: { isShown: () => true } });
+  const View = modal._obsidian.MarkdownView = class {}, view = new View();
+  view.inlineTitleEl = document.createElement('input');
+  document.body.append(view.inlineTitleEl);
+  modal.leaf = { view };
+  modal._isOnTop = () => true;
+  modal._showToolbarForHeader();
+  assert.equal(mobileToolbar.getNoteHeaderField(), null);
+  view.inlineTitleEl.focus();
+  assert.equal(mobileToolbar.getNoteHeaderField(), view.inlineTitleEl);
+  assert.equal(mobileToolbar.getNoteTitleView(), view);
+  for (const restore of modal._restores) restore();
+  assert.equal(mobileToolbar.getNoteTitleView(), null);
 });
