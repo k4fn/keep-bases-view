@@ -60,7 +60,7 @@ function harness() {
     performance, console, setTimeout, clearTimeout, queueMicrotask, ResizeObserver: class { observe() {} disconnect() {} },
     requestAnimationFrame: fn => frames.push(fn), Image: class {},
   });
-  vm.runInContext(fs.readFileSync('main.js', 'utf8') + '\nglobalThis.API = { KeepGridView, KeepBasesViewPlugin, extractBodyMarkdownInfo, extractBodyMarkdown, lruSet, parseHexColor, hexToHsv, hsvToHex, KeepEditModal };', context);
+  vm.runInContext(fs.readFileSync('main.js', 'utf8') + '\nglobalThis.API = { KeepGridView, KeepBasesViewPlugin, extractBodyMarkdownInfo, extractBodyMarkdown, lruSet, parseHexColor, hexToHsv, hsvToHex, KeepEditModal, openNewItemsInPopup };', context);
   const plugin = Object.assign(new context.API.KeepBasesViewPlugin(), {
     settings: {}, _views: new Set(), _cssGeneration: 0, _cardLayoutCache: new Map(), _previewSourceCache: new Map(),
     _imageDimensionCache: new Map(), _inFlightImageProbes: new Map(), _imageProbeQueue: [], _activeImageProbes: 0, _maxConcurrentImageProbes: 8,
@@ -239,7 +239,7 @@ test('fixed columns fill the width and drop columns in a narrow pane', () => {
 
 test('color codes are validated and survive the picker', () => {
   const h = harness();
-  const { parseHexColor, hexToHsv, hsvToHex, KeepEditModal } = h;
+  const { parseHexColor, hexToHsv, hsvToHex, KeepEditModal, openNewItemsInPopup } = h;
   assert.equal(parseHexColor(' #E9E3D4 '), '#e9e3d4');
   assert.equal(parseHexColor('e9e3d4'), '#e9e3d4');
   for (const bad of ['', '#', '#fff', '#12345', '#1234567', '#gggggg', 'red', '##12345']) assert.equal(parseHexColor(bad), null);
@@ -1074,4 +1074,34 @@ test('a card inside a .base preview is left to the view in there', async () => {
   nested._kgHandlers = { click() { handled++; } };
   nested.dispatchEvent(new h.window.MouseEvent('click', { bubbles: true }));
   assert.equal(handled, 0);
+});
+
+test('"+" opens the new note in a popup only when the base is in a popup', async () => {
+  const h = harness(), popups = [], tabs = [], file = {};
+  h.obsidian.Modal.prototype.scope = {};
+  h.obsidian.Modal.prototype.open = function () { popups.push(this.openState.eState.rename); };
+  const app = { workspace: { getLeaf: () => ({ openFile: f => tabs.push(f) }) } };
+  const menu = {
+    app, containerEl: h.window.document.createElement('div'), isPhone: true, closed: 0,
+    async open() {
+      if (this.isPhone) this.app.workspace.getLeaf('tab').openFile(file, { eState: { rename: 'all' } });
+      else this.newlyCreatedFile = file;
+    },
+    close() { this.closed++; this.newlyCreatedFile = null; },
+  };
+  h.openNewItemsInPopup(app, {}, { newItemMenu: menu });
+  h.openNewItemsInPopup(app, {}, { newItemMenu: menu });
+  await menu.open();
+  assert.deepEqual([popups.length, tabs.length], [0, 1]);
+  const popup = h.window.document.createElement('div');
+  popup.className = 'kg-edit-modal';
+  popup.append(menu.containerEl);
+  await menu.open();
+  assert.deepEqual([popups, tabs.length], [['all'], 1]);
+  menu.isPhone = false;
+  await menu.open();
+  assert.deepEqual([popups.length, menu.closed], [2, 1]);
+  menu.containerEl.remove();
+  await menu.open();
+  assert.deepEqual([popups.length, menu.closed], [2, 1]);
 });

@@ -362,6 +362,7 @@ class KeepGridView extends obsidian.BasesView {
 	constructor(controller, scrollEl, plugin) {
 		super(controller);
 		this._controller = controller;
+		openNewItemsInPopup(this.app ?? plugin?.app, plugin, controller);
 		this.plugin = plugin;
 		this.type = KEEP_VIEW_TYPE;
 		this.hoverPopover = null;
@@ -2408,11 +2409,33 @@ function isPopupCommand(command) {
 		|| POPUP_COMMANDS.has(command.id);
 }
 
+// The "+" of a base opens the new note in a new tab on phones, and in a small popover
+// elsewhere. Both are hidden behind the popup when the base is in one, so open the note
+// in a popup there.
+function openNewItemsInPopup(app, plugin, controller) {
+	const menu = controller?.newItemMenu;
+	if (!menu?.containerEl || typeof menu.open !== "function" || !app?.workspace || menu.app !== app) return;
+	const { workspace } = app, { open } = menu;
+	const isInPopup = () => !!menu.containerEl.closest(".kg-edit-modal");
+	const openPopup = (file, eState = { rename: "all" }) => new KeepEditModal(app, file, plugin, { eState }).open();
+	// The menu gets its own view of the app, so that nothing else is affected.
+	const getLeaf = (...args) => isInPopup() ? { openFile: async (file, state) => openPopup(file, state?.eState) } : workspace.getLeaf(...args);
+	menu.app = Object.create(app, { workspace: { value: Object.create(workspace, { getLeaf: { value: getLeaf } }) } });
+	menu.open = async (...args) => {
+		await open.apply(menu, args);
+		const file = menu.newlyCreatedFile;
+		if (!file || !isInPopup()) return;
+		menu.close();
+		openPopup(file);
+	};
+}
+
 class KeepEditModal extends obsidian.Modal {
-	constructor(app, file, plugin) {
+	constructor(app, file, plugin, openState) {
 		super(app);
 		this.file = file;
 		this.plugin = plugin;
+		this.openState = openState;
 		this.leaf = null;
 		this._restores = [];
 
@@ -2448,8 +2471,9 @@ class KeepEditModal extends obsidian.Modal {
 			this._keepNativeToolbar();
 			this._keepNavigationStill();
 			this._startAtTop();
-			await this.leaf.openFile(this.file);
+			await this.leaf.openFile(this.file, this.openState);
 			if (!this.leaf) return; // Closed while the note was loading.
+			openNewItemsInPopup(this.app, this.plugin, this.leaf.view?.controller);
 			this._setActiveEditor();
 			// Opening another tab, or editing an embedded note, makes something else active.
 			this.leaf.containerEl.addEventListener("focusin", event => {
