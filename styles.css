@@ -225,7 +225,7 @@ body.is-mobile .kg-container {
 		top: 8px;
 		right: 8px;
 		z-index: 10;
-		background: var(--background-primary);
+		background: var(--kg-card-bg, var(--background-primary));
 		border: 1px solid var(--background-modifier-border);
 		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 		border-radius: 50%;
@@ -251,7 +251,7 @@ body.is-mobile .kg-container {
 	   --background-modifier-hover is see-through. */
 	.kg-pin-btn:hover {
 		color: var(--text-normal);
-		background-color: color-mix(in srgb, var(--text-normal) 12%, var(--background-primary));
+		background-color: color-mix(in srgb, var(--text-normal) 12%, var(--kg-card-bg, var(--background-primary)));
 	}
 
 	.kg-pin-btn .svg-icon {
