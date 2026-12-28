@@ -964,6 +964,7 @@ function popupModal(app) {
   h.obsidian.Modal.prototype.scope = new Scope();
   const modal = new h.KeepEditModal(app, {}, {});
   modal.app = app;
+  modal._obsidian = h.obsidian;
   return { modal, Scope, document: h.window.document };
 }
 
@@ -1104,4 +1105,21 @@ test('"+" opens the new note in a popup only when the base is in a popup', async
   menu.containerEl.remove();
   await menu.open();
   assert.deepEqual([popups.length, menu.closed], [2, 1]);
+});
+
+test('the toolbar finds the title being edited in the popup', () => {
+  const mobileToolbar = { getNoteHeaderField: () => null, getNoteTitleView: () => null };
+  const { modal, document } = popupModal({ mobileToolbar, nativeChrome: { isShown: () => true } });
+  const View = modal._obsidian.MarkdownView = class {}, view = new View();
+  view.inlineTitleEl = document.createElement('input');
+  document.body.append(view.inlineTitleEl);
+  modal.leaf = { view };
+  modal._isOnTop = () => true;
+  modal._showToolbarForHeader();
+  assert.equal(mobileToolbar.getNoteHeaderField(), null);
+  view.inlineTitleEl.focus();
+  assert.equal(mobileToolbar.getNoteHeaderField(), view.inlineTitleEl);
+  assert.equal(mobileToolbar.getNoteTitleView(), view);
+  for (const restore of modal._restores) restore();
+  assert.equal(mobileToolbar.getNoteTitleView(), null);
 });

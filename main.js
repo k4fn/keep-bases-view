@@ -2469,6 +2469,7 @@ class KeepEditModal extends obsidian.Modal {
 			contentEl.appendChild(this.leaf.containerEl);
 			this._registerHotkeys();
 			this._keepNativeToolbar();
+			this._showToolbarForHeader();
 			this._keepNavigationStill();
 			this._startAtTop();
 			await this.leaf.openFile(this.file, this.openState);
@@ -2565,6 +2566,23 @@ class KeepEditModal extends obsidian.Modal {
 			if (object[name] !== wrapped) return;
 			if (wasOwn) object[name] = original;
 			else delete object[name];
+		});
+	}
+
+	// While the title or a property is edited, the native toolbar shows undo and other buttons
+	// for them. Obsidian looks for those fields only in the active tab.
+	_showToolbarForHeader() {
+		const { mobileToolbar, nativeChrome } = this.app;
+		const getField = () => {
+			const view = this.leaf?.view, el = document.activeElement;
+			if (!(view instanceof obsidian.MarkdownView) || !nativeChrome?.isShown?.() || !this._isOnTop()) return null;
+			if (!el?.isContentEditable && !el?.matches('textarea, input:is(:not([type]), [type="text"], [type="number"])')) return null;
+			return view.inlineTitleEl?.contains(el) || view.metadataEditor?.containerEl?.contains(el) ? el : null;
+		};
+		this._wrapMethod(mobileToolbar, "getNoteHeaderField", original => original() ?? getField());
+		this._wrapMethod(mobileToolbar, "getNoteTitleView", original => {
+			const field = getField();
+			return field && field === this.leaf.view.inlineTitleEl ? this.leaf.view : original();
 		});
 	}
 
