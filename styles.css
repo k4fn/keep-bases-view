@@ -247,9 +247,11 @@ body.is-mobile .kg-container {
 		opacity: 1;
 	}
 
+	/* The button lies over the card's text, so its hover color has to be opaque:
+	   --background-modifier-hover is see-through. */
 	.kg-pin-btn:hover {
 		color: var(--text-normal);
-		background-color: var(--background-modifier-hover);
+		background-color: color-mix(in srgb, var(--text-normal) 12%, var(--background-primary));
 	}
 
 	.kg-pin-btn .svg-icon {
