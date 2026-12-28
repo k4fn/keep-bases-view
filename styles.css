@@ -1247,6 +1247,34 @@ body.is-mobile .kg-container {
 	background: transparent;
 }
 
+/* Put the close button in one row with the buttons of the note header, or of the .base
+   toolbar if the header is turned off, and keep its corner free. */
+.kg-edit-modal {
+	--kg-close-space: 48px;
+	--kg-header-height: var(--header-height);
+}
+.is-mobile .kg-edit-modal {
+	--kg-close-space: 56px;
+	--kg-header-height: var(--view-header-height, var(--header-height));
+}
+.kg-edit-modal > .modal-header {
+	display: none;
+}
+body:not(.is-phone) .kg-edit-modal > :is(.modal-header-button, .modal-close-button) {
+	top: calc(var(--kg-header-height) / 2);
+	transform: translateY(-50%);
+	z-index: var(--layer-modal);
+}
+body:not(.is-phone) .kg-edit-modal .view-header {
+	padding-inline-end: var(--kg-close-space);
+}
+body:not(.is-phone, .show-view-header) .kg-edit-modal .workspace-leaf-content[data-type="bases"] > .view-content > .bases-header {
+	padding-inline-end: var(--kg-close-space);
+}
+body:not(.is-phone, .show-view-header) .kg-edit-modal .inline-title {
+	padding-inline-end: var(--kg-close-space);
+}
+
 /* On phones Obsidian pins the note header over the top of the note, and on
    Android it is opaque, so in the popup it covers the title and first lines. */
 .is-phone .kg-edit-modal .view-header {
@@ -1262,9 +1290,6 @@ body.has-native-chrome:has(> .modal-container:not(.is-closing) > .kg-edit-modal.
 /* On phones Obsidian leaves room for its header above and below the note. Let the text
    reach both edges of the popup. The title starts beside the close button; without a
    title, the note starts below the button. */
-.is-phone .kg-edit-modal > .modal-header {
-	display: none;
-}
 .is-phone .kg-edit-modal .workspace-leaf-content > .view-content {
 	height: 100%;
 }
